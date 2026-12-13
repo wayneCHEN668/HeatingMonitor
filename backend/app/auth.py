@@ -367,6 +367,10 @@ class AuthService:
         """为采集网关签发服务令牌：只有 ingest:write，范围限定为网关负责的热源片区。签发新令牌会作废该网关的旧令牌。"""
         if issuer.kind != "human" or not issuer.has("gateway:manage"):
             raise AuthError(403, "FORBIDDEN", "只有管理员可以为采集网关签发令牌")
+        return self.issue_gateway_token_system(gateway_id, sources, days, issuer.label)
+
+    def issue_gateway_token_system(self, gateway_id: str, sources: list[str], days: int = 365,
+                                   issued_by: str = "系统（演示网关模拟器）") -> tuple[str, dict]:
         for old in [r for r in self.agent_tokens.values() if r.get("kind") == "gateway" and r["owner"] == gateway_id
                     and not r.get("revoked")]:
             old["revoked"] = True
@@ -376,7 +380,7 @@ class AuthService:
         jti = uuid.uuid4().hex
         exp = int(time.time() + int(min(max(days, 1), 3650)) * 86400)
         token = self._sign({"sub": gateway_id, "kind": "gateway", "jti": jti, "exp": exp})
-        rec = {"jti": jti, "kind": "gateway", "owner": gateway_id, "sources": sorted(sources), "issued_by": issuer.label,
+        rec = {"jti": jti, "kind": "gateway", "owner": gateway_id, "sources": sorted(sources), "issued_by": issued_by,
                "created_at": now_local().isoformat(timespec="seconds"), "expires_at": _local_iso(exp),
                "revoked": False, "last_used": None}
         self.agent_tokens[jti] = rec

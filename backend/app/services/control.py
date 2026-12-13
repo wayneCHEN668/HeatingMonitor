@@ -271,6 +271,9 @@ class ControlService:
         # 通讯
         online = self.engine.snapshot["stations"][d["station_id"]]["online"]
         add("通讯状态", "pass" if online else "block", "站点在线" if online else "站点通讯中断，无法确认回执")
+        remote = self.engine.snapshot["stations"][d["station_id"]].get("remote")
+        if remote is not None:                         # SCADA 模式由网关上报远程/就地状态
+            add("远程/就地", "pass" if remote else "block", "远程控制" if remote else "站点处于就地控制，平台不能下发")
         # 仿真验证
         exp = d["expected"]["after"]
         tin = exp["tin"]
@@ -414,24 +417,37 @@ class ControlService:
         if not ok:
             self._audit("execute", user, d["station_id"], {"draft_id": draft_id}, f"rejected: {why}")
             raise ControlError("TOKEN_INVALID", f"令牌无效：{why}，未下发")
+        if self.actuator is not None:
+            try:
+                self.actuator.precheck(d["station_id"])       # SCADA 模式：在线、远程状态（失败时令牌不作废）
+            except ControlError as e:
+                self._audit("execute", user, d["station_id"], {"draft_id": draft_id}, f"rejected: {e.code}")
+                raise
         self.used_tokens.add(token)
         before = self.current_settings(d["station_id"])
-        self._apply(d["station_id"], d["override"])
+        cid = "CMD" + uuid.uuid4().hex[:8].upper()
+        if self.actuator is None:
+            self._apply(d["station_id"], d["override"])
+            status, ack = "executed", {"status": "acked", "latency_ms": int(80 + np.random.rand() * 220)}
+        else:
+            res = self.actuator.apply(d["station_id"], d["override"], previous=before, control_command_id=cid,
+                                      kind="execute", approver=d["approval"]["approver"], executed_by=user)
+            status, ack = res["status"], res["ack"]
         cmd = {
-            "command_id": "CMD" + uuid.uuid4().hex[:8].upper(), "draft_id": draft_id,
+            "command_id": cid, "draft_id": draft_id,
             "station_id": d["station_id"], "station_name": d["station_name"], "param": d["param"],
             "param_text": d["param_text"], "value": d["value"], "description": d["description"],
             "before": before, "executed_by": user, "approver": d["approval"]["approver"],
             "executed_at": now_local().isoformat(timespec="seconds"), "executed_epoch": time.time(),
-            "ack": {"status": "acked", "latency_ms": int(80 + np.random.rand() * 220)},
-            "status": "executed", "expected": d["expected"]["after"], "source": d["source"],
+            "ack": ack, "status": status, "expected": d["expected"]["after"], "source": d["source"],
             "start_snapshot": {k: self.engine.snapshot["stations"][d["station_id"]][k]
                                for k in ("ts2", "tr2", "valve", "tin", "heat_mw", "ts2_set")},
         }
         self.commands[cmd["command_id"]] = cmd
         d["status"] = "executed"
         d["command_id"] = cmd["command_id"]
-        self._audit("execute", user, d["station_id"], {"command_id": cmd["command_id"], "desc": d["description"]}, "acked")
+        self._audit("execute", user, d["station_id"], {"command_id": cmd["command_id"], "desc": d["description"]},
+                    "acked" if status == "executed" else "dispatched")
         return cmd
 
     def _apply(self, station_id: str, override: dict):
@@ -467,17 +483,67 @@ class ControlService:
 
     def rollback(self, command_id: str, user: str, reason: str = "") -> dict:
         c = self._cmd(command_id)
-        if c["status"] == "rolled_back":
-            raise ControlError("BAD_STATE", "该指令已回滚")
+        if c["status"] in ("rolled_back", "rolling_back"):
+            raise ControlError("BAD_STATE", "该指令已回滚或正在回滚")
+        if c["status"] not in ("executed", "unconfirmed"):
+            raise ControlError("BAD_STATE", f"指令状态为 {c['status']}，无需回滚（设定未生效）")
         b = c["before"]
-        self._apply(c["station_id"], {"curve": b["curve"], "ts2_fixed": b["ts2_fixed"], "valve_set": b["valve_set"],
-                                      "freq": b["freq"], "mode": b["mode"]})
-        c["status"] = "rolled_back"
+        restore = {"curve": b["curve"], "ts2_fixed": b["ts2_fixed"], "valve_set": b["valve_set"], "freq": b["freq"],
+                   "mode": b["mode"]}
+        if self.actuator is None:
+            self._apply(c["station_id"], restore)
+            c["status"] = "rolled_back"
+        else:
+            self.actuator.precheck(c["station_id"])
+            cur = self.current_settings(c["station_id"])
+            res = self.actuator.apply(c["station_id"], restore, previous=cur, control_command_id=c["command_id"],
+                                      kind="rollback", approver=c["approver"], executed_by=user)
+            c["status"] = res["status"]
+            c["rollback_ack"] = res["ack"]
         c["rollback"] = {"by": user, "reason": reason, "ts": now_local().isoformat(timespec="seconds")}
-        self._audit("rollback", user, c["station_id"], {"command_id": command_id, "reason": reason}, "ok")
+        self._audit("rollback", user, c["station_id"], {"command_id": command_id, "reason": reason},
+                    "ok" if c["status"] == "rolled_back" else "dispatched")
         if self.breaker:
             self.breaker.record_rollback(c["station_id"], command_id)     # 回滚计入熔断统计，可能触发熔断
         return c
+
+    # ---------------- 网关回执（SCADA 模式） ----------------
+    def on_gateway_result(self, gc: dict):
+        """网关指令状态变化回调：确认后才把调控指令标为已执行/已回滚；失败、超时如实标注，不自动重发。"""
+        c = self.commands.get(gc.get("control_command_id"))
+        if c is None:
+            return
+        st, kind = gc["status"], gc["kind"]
+        latency = int((time.time() - gc["issued_epoch"]) * 1000)
+        if kind == "execute":
+            if st == "confirmed":
+                c.update(status="executed", executed_epoch=time.time())
+                c["ack"] = {**c["ack"], "status": "confirmed", "latency_ms": latency, "readback": gc.get("readback")}
+            elif st in ("rejected", "failed", "expired"):
+                c["status"] = "failed"
+                c["ack"] = {**c["ack"], "status": st, "reason": gc.get("reason", "")}
+            elif st == "timeout":
+                c["status"] = "unconfirmed"
+                c["ack"] = {**c["ack"], "status": "timeout", "reason": gc.get("reason", "")}
+            else:
+                c["ack"] = {**c["ack"], "status": st}
+                self._save_cmd(c)
+                return
+        else:
+            if st == "confirmed":
+                c["status"] = "rolled_back"
+                c["rollback_ack"] = {**c.get("rollback_ack", {}), "status": "confirmed", "latency_ms": latency}
+            elif st in ("rejected", "failed", "expired", "timeout"):
+                c["status"] = "executed"            # 回滚未生效：原指令设定仍在现场
+                c["rollback_ack"] = {**c.get("rollback_ack", {}), "status": st, "reason": gc.get("reason", "")}
+                c["rollback"] = {**c.get("rollback", {}), "failed": True}
+            else:
+                c["rollback_ack"] = {**c.get("rollback_ack", {}), "status": st}
+                self._save_cmd(c)
+                return
+        self._audit("gateway_" + kind, f"采集网关 {gc['gateway_id']}", c["station_id"],
+                    {"command_id": c["command_id"], "gateway_command_id": gc["command_id"], "status": st,
+                     "reason": gc.get("reason", ""), "latency_ms": latency}, st)
 
     # ---------------- 查询 ----------------
     def _draft(self, draft_id):

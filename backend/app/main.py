@@ -17,6 +17,7 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 from datetime import date, datetime, timedelta
 
 import numpy as np
@@ -37,6 +38,10 @@ from .services.kb import KnowledgeBase
 from .services.ops import PRIORITY_SLA_H, WO_TYPES, MasterData, OpsError, OpsService
 from .services.reports import CONTENT_PERMS, DEDUPE_MIN, REPORT_TYPES, ReportError, ReportService
 from .services.service_desk import NOTICE_KINDS, ServiceDesk, classify_request
+from .scada.dispatch import CommandSigner, Dispatcher, GatewayActuator
+from .scada.engine import ScadaEngine
+from .scada.ingest import IngestError, IngestService
+from .scada.model import gateway_of_source
 from .services.viz import COLOR_BY, DATA_REF_FORMS, SOURCE_PARTS, STATION_PARTS, Viewer, VizError, VizService
 from .services.weather_svc import weather_report
 from .sim.history import HistoryStore, now_local
@@ -92,6 +97,9 @@ class State:
     ops: OpsService
     service: ServiceDesk
     reports: ReportService
+    dispatcher: Dispatcher
+    ingest: IngestService
+    source_mode: str
     viz: VizService
     clients: dict[WebSocket, str]          # 连接 -> 令牌（每次推送前重新校验）
 
@@ -205,6 +213,8 @@ async def ticker():
         try:
             S.engine.tick(now - last)
             S.breaker.record_sample({k: v["online"] for k, v in S.engine.snapshot["stations"].items()}, now - last)
+            if S.source_mode == "scada":
+                S.dispatcher.check_timeouts()
         except Exception:  # noqa: BLE001
             log.exception("tick failed")
         last = now
@@ -242,15 +252,46 @@ def warmup():
         log.exception("warmup failed")
 
 
+def _write_demo_gateway_tokens(data_dir: str):
+    """演示：为网关模拟器签发各网关的令牌，写入数据目录 gateway_tokens.json（权限 600）。生产环境由管理员在“接入管理”页签发。"""
+    p = Path(data_dir) / "gateway_tokens.json"
+    tokens = {}
+    if p.exists():
+        try:
+            tokens = json.loads(p.read_text())
+            for t in tokens.values():
+                S.auth.authenticate(t)
+            return
+        except (ValueError, AuthError):
+            tokens = {}
+    for gid, g in S.ingest.gateways.items():
+        tokens[gid], _ = S.auth.issue_gateway_token_system(gid, g["sources"])
+    p.write_text(json.dumps(tokens, indent=1))
+    p.chmod(0o600)
+    log.info("已为网关模拟器签发令牌：%s", p)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    S.source_mode = os.environ.get("HEATNET_SOURCE", "sim").lower()
+    if S.source_mode not in ("sim", "scada"):
+        raise RuntimeError("HEATNET_SOURCE 须为 sim（内置仿真）或 scada（采集网关接入）")
     S.db = Database()
     sync_assets(S.db)
-    S.store = HistoryStore(db=S.db)
-    log.info("数据库：%s；历史数据 %s", S.db.describe(), S.store.load_info)
+    S.store = HistoryStore(db=S.db, simulate_gaps=S.source_mode == "sim")
+    log.info("数据源：%s；数据库：%s；历史数据 %s", S.source_mode, S.db.describe(), S.store.load_info)
     S.auth = AuthService(db=S.db)
-    S.engine = Engine(S.store, db=S.db)
+    S.engine = ScadaEngine(S.store, db=S.db) if S.source_mode == "scada" else Engine(S.store, db=S.db)
     S.control = ControlService(S.engine, db=S.db, secret=S.auth.secret)
+    data_dir = os.environ.get("HEATNET_DATA_DIR") or str(Path(__file__).resolve().parents[1] / "data")
+    S.dispatcher = Dispatcher(S.db, CommandSigner(data_dir))
+    S.ingest = IngestService(S.db, S.engine, S.dispatcher, S.store)
+    if S.source_mode == "scada":
+        S.control.actuator = GatewayActuator(S.dispatcher, S.engine,
+                                             lambda sid: gateway_of_source(STATION_BY_ID[sid].source_id))
+        S.dispatcher.on_result.append(S.control.on_gateway_result)
+        if DEMO:
+            _write_demo_gateway_tokens(data_dir)
     S.analytics = Analytics(S.store)
     S.ai = AIService(S.store, S.engine)
     S.kb = KnowledgeBase()
@@ -307,6 +348,11 @@ async def report_error(_: Request, e: ReportError):
 @app.exception_handler(VizError)
 async def viz_error(_: Request, e: VizError):
     return fail({"NOT_FOUND": 404, "OUT_OF_SCOPE": 403, "FORBIDDEN": 403}.get(e.code, 400), e.code, e.message)
+
+
+@app.exception_handler(IngestError)
+async def ingest_error(_: Request, e: IngestError):
+    return fail(e.status, e.code, e.message)
 
 
 @app.exception_handler(ValueError)
@@ -1407,6 +1453,154 @@ def viz_pin(vid: str, body: PinBody, p: Principal = Depends(need("monitor:read",
 def viz_delete(vid: str, p: Principal = Depends(need("monitor:read", human=True))):
     S.viz.delete(vid.strip().upper(), p.username)
     return env({"deleted": True}, "已删除")
+
+
+# ================================================================ SCADA 接入（采集网关调用，对接指南第 4 节）
+def _scada_only():
+    if S.source_mode != "scada":
+        raise IngestError("SIM_MODE", "平台当前运行在仿真模式（HEATNET_SOURCE=sim），不接收采集数据", 409)
+
+
+def _gw(p: Principal, gateway_id: str | None) -> str:
+    gid = gateway_id or p.username
+    if gid != p.username:
+        raise IngestError("GATEWAY_MISMATCH", f"令牌属于 {p.username}，不能以 {gid} 的身份操作", 403)
+    return gid
+
+
+@app.post("/api/ingest/realtime")
+async def ingest_realtime(request: Request, p: Principal = Depends(need("ingest:write"))):
+    _scada_only()
+    body = await request.json()
+    r = S.ingest.realtime(p.username, body)
+    return env(r, "重复批次，已忽略" if r["duplicate"] else f"接收 {r['accepted']} 个点，拒绝 {len(r['rejected'])} 个")
+
+
+@app.post("/api/ingest/history")
+async def ingest_history(request: Request, p: Principal = Depends(need("ingest:write"))):
+    _scada_only()
+    r = S.ingest.history(p.username, await request.json())
+    return env(r, f"接收 {r['accepted']} 个采样" + (f"，写入 {r.get('hours_written', 0)} 个小时记录" if r.get("hours_written") else ""))
+
+
+@app.post("/api/ingest/events")
+async def ingest_events(request: Request, p: Principal = Depends(need("ingest:write"))):
+    _scada_only()
+    r = S.ingest.events(p.username, await request.json(), S.control._audit)
+    return env(r, f"接收 {r['accepted']} 条事件")
+
+
+@app.post("/api/ingest/heartbeat")
+async def ingest_heartbeat(request: Request, p: Principal = Depends(need("ingest:write"))):
+    _scada_only()
+    return env(S.ingest.heartbeat(p.username, await request.json()), "心跳已接收")
+
+
+@app.post("/api/ingest/commands/{command_id}/result")
+async def ingest_command_result(command_id: str, request: Request, p: Principal = Depends(need("ingest:write"))):
+    _scada_only()
+    body = await request.json()
+    c = S.dispatcher.result(_gw(p, body.get("gateway_id")), command_id, str(body.get("status", "")),
+                            body.get("readback"), str(body.get("reason", ""))[:200])
+    return env({"command_id": c["command_id"], "status": c["status"]}, f"指令 {c['command_id']} → {c['status']}")
+
+
+@app.get("/api/ingest/commands/pending")
+def ingest_pending(gateway_id: str | None = None, p: Principal = Depends(need("ingest:write"))):
+    _scada_only()
+    rows = S.dispatcher.pending(_gw(p, gateway_id))
+    return env(rows, f"{len(rows)} 条待执行指令")
+
+
+@app.get("/api/ingest/point-map")
+def ingest_point_map(gateway_id: str | None = None, p: Principal = Depends(need("ingest:write"))):
+    return env(S.ingest.point_map(_gw(p, gateway_id)))
+
+
+@app.get("/api/ingest/public-key")
+def ingest_public_key(p: Principal = Depends(need("ingest:write", "gateway:manage", any_of=True))):
+    return env({"algorithm": "Ed25519", "public_key": S.dispatcher.signer.public_pem()})
+
+
+# ================================================================ 接入管理（管理员）
+class GatewayPatch(BaseModel):
+    push_url: str | None = None
+
+
+class PointPatch(BaseModel):
+    field_tag: str | None = None
+    scale: float | None = None
+    offset: float | None = None
+    range_lo: float | None = None
+    range_hi: float | None = None
+    period_s: int | None = None
+    description: str | None = None
+    confirmed: bool | None = None
+
+
+@app.get("/api/gateways")
+def gateways_list(p: Principal = Depends(need("gateway:manage", "audit:read", any_of=True))):
+    rows = S.ingest.gateway_status()
+    tokens = {r["owner"]: r for r in S.auth.agent_tokens.values() if r.get("kind") == "gateway" and not r.get("revoked")}
+    for r in rows:
+        t = tokens.get(r["gateway_id"])
+        r["token"] = {k: t[k] for k in ("created_at", "expires_at", "issued_by", "last_used")} if t else None
+    n = sum(1 for r in rows if r["online"])
+    return env({"mode": S.source_mode, "gateways": rows, "point_map_version": S.ingest.version},
+               f"{'SCADA 接入' if S.source_mode == 'scada' else '仿真'}模式；{n}/{len(rows)} 个网关在线")
+
+
+@app.post("/api/gateways/{gateway_id}/token")
+def gateways_token(gateway_id: str, p: Principal = Depends(need("gateway:manage", human=True))):
+    g = S.ingest.gateways.get(gateway_id)
+    if not g:
+        raise IngestError("UNKNOWN_GATEWAY", f"网关 {gateway_id} 未登记", 404)
+    token, rec = S.auth.issue_gateway_token(p, gateway_id, g["sources"])
+    S.control._audit("gateway_token", p.label, gateway_id, {"gateway_id": gateway_id, "expires_at": rec["expires_at"]}, "issued")
+    return env({"token": token, "record": {"gateway_id": rec["owner"], "sources": rec["sources"], "expires_at": rec["expires_at"]}},
+               f"已为 {gateway_id} 签发令牌（旧令牌已作废），令牌只显示一次")
+
+
+@app.patch("/api/gateways/{gateway_id}")
+def gateways_patch(gateway_id: str, body: GatewayPatch, p: Principal = Depends(need("gateway:manage", human=True))):
+    S.ingest.set_push_url(gateway_id, body.push_url)
+    S.control._audit("gateway_update", p.label, gateway_id, {"push_url": body.push_url}, "ok")
+    return env({"gateway_id": gateway_id, "push_url": S.ingest.gateways[gateway_id]["push_url"]},
+               "已设置推送地址" if body.push_url else "已改为拉取模式")
+
+
+@app.get("/api/points")
+def points_list(gateway_id: str | None = None, object_id: str | None = None, q: str = "",
+                p: Principal = Depends(need("gateway:manage", "audit:read", any_of=True))):
+    rows = [x for x in S.ingest.points.values() if gateway_id in (None, "", x["gateway_id"])
+            and object_id in (None, "", x["object_id"]) and (not q or q in x["tag"] or q in (x["field_tag"] or "")
+                                                           or q in (x["description"] or ""))]
+    out = []
+    for x in sorted(rows, key=lambda r: r["tag"]):
+        lv = S.engine.latest.get(x["tag"]) if hasattr(S.engine, "latest") else None
+        out.append({**{k: v for k, v in x.items() if k != "updated_at"},
+                    "latest": {"value": lv["v"], "ts": lv["ts"], "quality": lv["q"]} if lv else None})
+    return env(out, f"{len(out)} 个点位")
+
+
+@app.patch("/api/points/{tag}")
+def points_patch(tag: str, body: PointPatch, p: Principal = Depends(need("gateway:manage", human=True))):
+    pt = S.ingest.update_point(tag, body.model_dump(exclude_none=True))
+    S.control._audit("point_update", p.label, pt["object_id"], {"tag": tag, **body.model_dump(exclude_none=True)}, "ok")
+    return env({k: v for k, v in pt.items() if k != "updated_at"}, f"点位 {tag} 已更新（点表版本 {S.ingest.version}）")
+
+
+@app.get("/api/points/{tag}/raw")
+def points_raw(tag: str, minutes: int = Query(60, ge=1, le=7 * 24 * 60),
+               p: Principal = Depends(need("gateway:manage", "audit:read", any_of=True))):
+    return env(S.ingest.raw_series(tag, minutes))
+
+
+@app.get("/api/gateway-commands")
+def gateway_commands_list(gateway_id: str | None = None,
+                          p: Principal = Depends(need("gateway:manage", "audit:read", any_of=True))):
+    rows = [{k: v for k, v in c.items() if k not in ("signature", "nonce")} for c in S.dispatcher.list(gateway_id)]
+    return env(rows, f"{len(rows)} 条网关指令")
 
 
 @app.get("/api/health")

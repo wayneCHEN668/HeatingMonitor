@@ -296,6 +296,30 @@ class HistoryStore:
             self.db.write_frame(ts_station_hourly if is_st else ts_source_hourly,
                                 "station_id" if is_st else "source_id", object_id, new)
 
+    def upsert_hours(self, object_id: str, df: pd.DataFrame):
+        """写入（补传）若干小时：同一时刻已有值时按列覆盖，没有则新增；同步写库。"""
+        is_st = object_id in self.stations
+        store = self.stations if is_st else self.sources
+        cur = store[object_id]
+        df = df.reindex(columns=[c for c in cur.columns if c in df.columns])
+        merged = cur.copy()
+        new_idx = df.index.difference(merged.index)
+        if len(new_idx):
+            merged = pd.concat([merged, pd.DataFrame(index=new_idx, columns=merged.columns)])
+        merged.loc[df.index, df.columns] = df.values
+        merged = merged.sort_index()
+        merged.index.name = "ts"
+        for c in merged.columns:
+            if c not in ("season", "valve_sat"):
+                merged[c] = pd.to_numeric(merged[c], errors="coerce").astype(float)
+        if "valve_sat" in merged.columns:
+            merged["valve_sat"] = merged["valve_sat"].fillna(False).astype(bool)
+        store[object_id] = merged
+        if self.db is not None:
+            from ..db import ts_source_hourly, ts_station_hourly
+            self.db.write_frame(ts_station_hourly if is_st else ts_source_hourly,
+                                "station_id" if is_st else "source_id", object_id, merged.loc[df.index])
+
     @staticmethod
     def hdd(tout: pd.Series) -> float:
         """度日数（逐时数据换算）。"""

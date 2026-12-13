@@ -48,7 +48,7 @@ TOOL_PERM = {
     "data_get_room_temp_stats": "monitor:read", "analyze_room_temp_compliance": "analytics:read",
     "analyze_compare": "analytics:read", "analyze_hydraulic_imbalance": "ai:read", "analyze_equipment_health": "ai:read",
     "analyze_root_cause": "ai:read", "predict_complaints": "ai:read", "sim_scenario_whatif": "ai:read",
-    "sim_hydraulic_thermal": "ai:read", "optimize_dispatch": "ai:read", "guide_show_steps": "monitor:read",
+    "sim_hydraulic_thermal": "ai:read", "optimize_dispatch": "ai:read", "optimize_power_heat": "ai:read", "guide_show_steps": "monitor:read",
     "onboard_map_points": "monitor:read", "onboard_check_data_quality": "monitor:read",
 }
 
@@ -906,11 +906,23 @@ def build_server(api: HeatnetAPI, *, audit: bool = True, client_label: str = "")
     def optimize_dispatch(source_id: Annotated[str, Field(description="热源 ID")],
                           horizon_hours: Annotated[int, Field(ge=12, le=72)] = 24) -> Envelope:
         """按负荷预测优化热源运行：热泵能源站做热泵/电极锅炉/蓄热罐的峰谷电价线性规划，燃气锅炉房做运行台数动态规划；
-        返回逐时计划和相对现行规则的成本节省。热电联产首站缺少热电特性数据，不做优化。只给计划，不下发。"""
+        返回逐时计划和相对现行规则的成本节省。热电联产首站请用 optimize_power_heat。只给计划，不下发。"""
         r = api.get_env("/api/optimize/dispatch", source_id=source_id, horizon=horizon_hours)
         d = r["data"]
         return envelope(r["summary"], {k: d.get(k) for k in ("optimized", "cost", "reason", "method")} |
                         {"schedule_head": (d.get("schedule") or [])[:6]})
+
+    @tool("optimize_power_heat", "R1", "热电协同优化")
+    def optimize_power_heat(source_id: Annotated[str, Field(description="热电联产热源 ID（演示中为 HS01）")] = "HS01",
+                            horizon_hours: Annotated[int, Field(ge=12, le=72)] = 24) -> Envelope:
+        """热电联产首站热电协同优化：在满足逐时供热负荷（AI 预测 P50）的前提下，按工况图运行区间、煤耗曲线、爬坡和分时上网电价，
+        决定各机组的供热量与发电功率，使“燃料成本 − 售电收入”最小；与“以热定电”现行方式比较，并给出节省量对基准假设的敏感性。
+        注意：机组参数、煤耗曲线、电价目前是模拟的假设值（见返回的 assumptions），结论只能说明方法与方向。只给计划，不下发。"""
+        r = api.get_env("/api/optimize/power-heat", source_id=source_id, horizon=horizon_hours)
+        d = r["data"]
+        return envelope(r["summary"], {k: d.get(k) for k in ("data_basis", "units", "cost", "by_price_period",
+                                                            "baseline_sensitivity", "findings", "assumptions", "method")} |
+                        {"schedule_head": (d.get("schedule") or [])[:6]}, warnings=r["warnings"], confidence=r.get("confidence"))
 
     # ================================================================ 引导与接入实施
     @tool("guide_show_steps", "R0", "操作引导")

@@ -1,6 +1,7 @@
 """设计文档其余工具：数据查询补充、分析诊断、预测仿真优化、操作引导、接入实施；含范围与权限、MCP 调用。"""
 import asyncio
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from mcp import Client
@@ -120,7 +121,100 @@ def test_optimize_dispatch(tc):
     g = get(tc, "dispatcher", "/api/optimize/dispatch", source_id="HS02")
     assert g["optimized"] and g["cost"]["optimized_yuan"] <= g["cost"]["baseline_yuan"] + 1
     assert all(r["part_load_pct"] <= 100.01 for r in g["schedule"])
-    assert get(tc, "dispatcher", "/api/optimize/dispatch", source_id="HS01")["optimized"] is False
+    chp = get(tc, "dispatcher", "/api/optimize/dispatch", source_id="HS01")      # 热电联产首站转到热电协同优化
+    assert chp["optimized"] and chp["data_basis"] == "simulated" and chp["assumptions"]
+
+
+# ---------------------------------------------------------------- 热电协同（optimize_power_heat）
+def _chp_hour(cfg, D, price):
+    """单小时穷举：枚举两台机组的供热分配与各自发电功率，求“燃料 − 售电”最小值（与 LP 对照）。"""
+    from app.services import chp
+    g1, g2 = cfg["units"]
+    pk = chp._peak_cost_per_mwh(cfg)
+    best = float("inf")
+    for q2 in np.linspace(*chp.q_range(g2), 131):
+        for peak in (0.0,):
+            q1 = D - q2 - peak
+            iv1, iv2 = chp.p_interval_at(g1, q1), chp.p_interval_at(g2, q2)
+            if iv1 is None or iv2 is None:
+                continue
+            for p1 in np.linspace(*iv1, 201):
+                for p2 in np.linspace(*iv2, 3):
+                    cost = (float(chp.coal(g1, p1, q1) + chp.coal(g2, p2, q2)) * cfg["prices"]["coal_yuan_per_t"]
+                            + peak * pk - 1000 * price * (p1 + p2))
+                    best = min(best, cost)
+    return best
+
+
+def test_power_heat_lp_matches_brute_force():
+    from app.services import chp
+    cfg = chp.load_config()
+    for D, price in [(30.0, 0.19), (30.0, 0.57), (45.0, 0.38), (20.0, 0.19)]:
+        opt = chp.optimize_plan(cfg, np.array([D]), np.array([price]))
+        assert opt["ok"] and not chp.check_feasible(cfg, opt, np.array([D]))
+        true = chp.evaluate(cfg, opt, np.array([price]))["net_cost_yuan"]
+        brute = _chp_hour(cfg, D, price)
+        assert true <= brute + 5, (D, price, true, brute)          # LP 不劣于穷举（穷举网格有离散误差）
+        assert true >= brute - 60, (D, price, true, brute)         # 也不会“好得不可能”
+
+
+def test_power_heat_follows_price_and_beats_baseline():
+    from app.services import chp
+    cfg = chp.load_config()
+    T = 24
+    labels = [f"12-14 {h:02d}:00" for h in range(T)]
+    D = 31 + 4 * np.cos((np.arange(T) - 5) / 24 * 2 * np.pi)
+    r = chp.run(cfg, D, labels, "测试")
+    c = r["cost"]
+    for k in ("baseline", "optimized"):
+        x = c[k]
+        assert x["net_cost_yuan"] == pytest.approx(x["coal_yuan"] + x["gas_yuan"] - x["revenue_yuan"], abs=2)
+    gap = abs(c["lp_vs_true_gap_yuan"]) + 2
+    assert all(s["saving_yuan"] >= -gap for s in r["baseline_sensitivity"])      # 对任何基准位置都不劣
+    bp = r["by_price_period"]
+    assert bp["谷"]["power_opt_mwh"] < bp["谷"]["power_rule_mwh"] and bp["峰"]["power_opt_mwh"] > bp["峰"]["power_rule_mwh"]
+    for row in r["schedule"]:                                                    # 热平衡
+        assert row["G1_q"] + row["G2_q"] + row["peak_mw"] == pytest.approx(row["demand_mw"], abs=0.05)
+    # 电价极低 → 电出力压到最低；极高 → 接近最大
+    lo = chp.optimize_plan(cfg, D, np.full(T, 0.01))
+    hi = chp.optimize_plan(cfg, D, np.full(T, 3.0))
+    base = chp.baseline(cfg, D)
+    assert lo["P"].sum() < base["P"].sum() < hi["P"].sum()
+    assert not chp.check_feasible(cfg, lo, D) and not chp.check_feasible(cfg, hi, D)
+    # 超出总供热能力 → 明确报错
+    with pytest.raises(chp.ChpError) as e:
+        chp.run(cfg, np.full(T, 200.0), labels, "测试")
+    assert e.value.code == "OVER_CAPACITY"
+
+
+def test_power_heat_config_validation(tmp_path, monkeypatch):
+    from app.services import chp
+    src = chp.CONFIG_PATH.read_text(encoding="utf-8")
+    bad = tmp_path / "bad.toml"
+    bad.write_text(src.replace("[[0.0, 15.0], [0.0, 30.0], [40.0, 24.0], [40.0, 16.0], [27.27, 10.91]]",
+                               "[[0.0, 15.0], [40.0, 24.0], [0.0, 30.0], [40.0, 16.0]]"), encoding="utf-8")
+    with pytest.raises(chp.ChpError, match="凸多边形"):
+        chp.load_config(bad)
+    bad.write_text(src.replace("b2 = 0.0012", "b2 = -0.001"), encoding="utf-8")
+    with pytest.raises(chp.ChpError, match="煤耗"):
+        chp.load_config(bad)
+    # 用环境变量替换配置（模拟拿到真实机组数据后替换）：改电价后结果随之变化
+    alt = tmp_path / "alt.toml"
+    alt.write_text(src.replace('data_basis = "simulated"', 'data_basis = "measured"').replace("valley = 0.19", "valley = 0.30"),
+                   encoding="utf-8")
+    monkeypatch.setenv("HEATNET_CHP_CONFIG", str(alt))
+    cfg = chp.load_config()
+    assert cfg["meta"]["data_basis"] == "measured" and cfg["prices"]["feed_in"]["valley"] == 0.30
+
+
+def test_power_heat_api(tc):
+    r = tc.get("/api/optimize/power-heat", headers=tc.s["dispatcher"], params={"source_id": "HS01", "horizon": 24}).json()
+    assert r["ok"] and r["warnings"] and "假设" in r["warnings"][0] and r["confidence"] <= 0.5
+    d = r["data"]
+    assert d["optimized"] and len(d["schedule"]) == 24 and {u["id"] for u in d["units"]} == {"G1", "G2"}
+    assert tc.get("/api/optimize/power-heat", headers=tc.s["dispatcher"], params={"source_id": "HS02"}).json()["error"]["code"] == "NOT_CHP"
+    assert tc.get("/api/optimize/power-heat", headers=tc.s["zhao"], params={"source_id": "HS01"}).status_code == 403
+    assert tc.get("/api/optimize/power-heat", headers=tc.s["service"], params={"source_id": "HS01"}).status_code == 403
 
 
 # ---------------------------------------------------------------- 引导与接入实施

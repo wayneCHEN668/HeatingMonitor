@@ -248,6 +248,31 @@
         </div>
         <template v-if="res.optimize">
           <el-alert v-if="!res.optimize.optimized" :title="res.optimize.reason" type="info" :closable="false" show-icon />
+          <template v-else-if="res.optimize.assumptions">
+            <el-alert type="warning" :closable="false" show-icon class="mb"
+                      :title="`机组热电特性为模拟数据（${res.optimize.data_basis === 'simulated' ? '假设值' : res.optimize.data_basis}），结果只说明方法与方向`"
+                      :description="res.optimize.assumptions.join('；')" />
+            <div class="kpis">
+              <div><span class="muted">以热定电 净收益</span><b>{{ fmtYuan(-res.optimize.cost.baseline.net_cost_yuan) }}</b> 元</div>
+              <div><span class="muted">协同优化 净收益</span><b>{{ fmtYuan(-res.optimize.cost.optimized.net_cost_yuan) }}</b> 元</div>
+              <div><span class="muted">增加</span><b class="ok">{{ fmtYuan(res.optimize.cost.saving_yuan) }}</b> 元（基准燃料成本的 {{ res.optimize.cost.saving_pct_of_fuel }}%）</div>
+            </div>
+            <Findings :items="res.optimize.findings" :method="res.optimize.method" />
+            <EChart :option="chpOpt" height="340px" :not-merge="true" />
+            <div class="grid2 gap">
+              <el-table :data="chpCostRows" size="small">
+                <el-table-column prop="k" label="" width="110" />
+                <el-table-column prop="base" label="以热定电" />
+                <el-table-column prop="opt" label="协同优化" />
+              </el-table>
+              <el-table :data="res.optimize.baseline_sensitivity" size="small">
+                <el-table-column label="基准电出力位置" width="120"><template #default="{ row }">{{ row.power_position * 100 }}%</template></el-table-column>
+                <el-table-column label="节省（元）"><template #default="{ row }">{{ fmtYuan(row.saving_yuan) }}</template></el-table-column>
+              </el-table>
+            </div>
+            <div class="muted gap">机组：<span v-for="u in res.optimize.units" :key="u.id">{{ u.name }}（供热 {{ u.q_range_mw.join('–') }} MW，发电 {{ u.p_range_mw.join('–') }} MW）；</span></div>
+            <div class="muted">配置文件：<code>{{ res.optimize.config_file }}</code>。优化结果是建议计划，不下发。</div>
+          </template>
           <template v-else>
             <div class="kpis">
               <div><span class="muted">现行规则</span><b>{{ res.optimize.cost.baseline_yuan }}</b> 元</div>
@@ -439,6 +464,31 @@ const pcOpt = computed<EChartsOption>(() => {
     series: [{ name: '室外温度预测', type: 'line', showSymbol: false, data: s.tout },
       { name: '面积加权室温', type: 'line', showSymbol: false, yAxisIndex: 1, data: s.tin_area_weighted,
         markLine: { symbol: 'none', data: [{ yAxis: 18 }], lineStyle: { color: '#ff6b4a', type: 'dashed' } } }],
+  }
+})
+const fmtYuan = (v: number | null | undefined) => (v == null ? '-' : Math.round(v).toLocaleString('zh-CN'))
+const chpCostRows = computed(() => {
+  const c = res.optimize?.cost
+  if (!c?.baseline) return []
+  const f = (k: string, label: string, unit = '') => ({ k: label, base: `${fmtYuan(c.baseline[k])}${unit}`, opt: `${fmtYuan(c.optimized[k])}${unit}` })
+  return [f('coal_t', '标煤', ' t'), f('coal_yuan', '燃煤成本', ' 元'), f('gas_yuan', '尖峰燃气', ' 元'), f('power_mwh', '上网电量', ' MWh'),
+    f('revenue_yuan', '售电收入', ' 元'), { k: '净收益', base: `${fmtYuan(-c.baseline.net_cost_yuan)} 元`, opt: `${fmtYuan(-c.optimized.net_cost_yuan)} 元` }]
+})
+const chpOpt = computed<EChartsOption>(() => {
+  const r = res.optimize
+  if (!r?.units) return {}
+  const s = r.schedule
+  return {
+    tooltip: { trigger: 'axis' },
+    xAxis: { type: 'category', data: s.map((x: any) => x.t) },
+    yAxis: [{ type: 'value', name: 'MW' }, { type: 'value', name: '上网电价 元/kWh', min: 0 }],
+    series: [
+      ...r.units.map((u: any) => ({ name: `${u.id} 供热`, type: 'bar' as const, stack: 'q', data: s.map((x: any) => x[`${u.id}_q`]) })),
+      { name: '尖峰锅炉', type: 'bar', stack: 'q', data: s.map((x: any) => x.peak_mw) },
+      { name: '发电（优化）', type: 'line', showSymbol: false, lineStyle: { width: 2.5 }, data: s.map((x: any) => x.power_mw) },
+      { name: '发电（以热定电）', type: 'line', showSymbol: false, lineStyle: { type: 'dashed' }, data: s.map((x: any) => x.power_rule_mw) },
+      { name: '上网电价', type: 'line', step: 'end', yAxisIndex: 1, showSymbol: false, data: s.map((x: any) => x.price) },
+    ],
   }
 })
 const opOpt = computed<EChartsOption>(() => {

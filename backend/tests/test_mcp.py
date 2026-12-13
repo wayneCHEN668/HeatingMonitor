@@ -71,7 +71,7 @@ def test_tool_catalog_dispatch(tc):
 
     tools = run(tc, tc.agent["disp"], s)
     by = {t.name: t for t in tools}
-    assert len(tools) == 43          # 设计文档 47 个已实现工具中调度档案可用的部分 + 移交（见 README 工具清单）
+    assert len(tools) == 44          # 设计文档 48 个工具中调度档案可用的部分 + 移交（见 README 工具清单）
     assert all(re.fullmatch(r"[a-z0-9_]+", n) for n in by)
     assert not any("approve" in n for n in by)
     assert by["control_execute"].annotations.destructive_hint is True
@@ -83,7 +83,7 @@ def test_permission_intersection(tc):
     analyst = run(tc, tc.agent["analyst"], names)
     zhao = run(tc, tc.agent["zhao"], names)          # dispatch 档案 ∩ 站长权限 = 无调控
     service = run(tc, tc.agent["service"], names)    # 客服只有监控权限
-    assert len(analyst) == 30 and {"doc_generate_report", "viz_render", "analyze_root_cause"} <= analyst and not any(n.startswith("control_") for n in analyst)
+    assert len(analyst) == 31 and {"doc_generate_report", "viz_render", "analyze_root_cause"} <= analyst and not any(n.startswith("control_") for n in analyst)
     assert "kb_search" in analyst and "kb_save_case" not in analyst             # 分析智能体只读知识库
     assert not any(n.startswith("control_") for n in zhao)
     assert service == {"data_search_objects", "data_get_realtime", "data_get_timeseries_summary",

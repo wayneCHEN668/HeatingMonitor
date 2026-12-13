@@ -10,12 +10,11 @@ predict_complaints、sim_scenario_whatif、sim_hydraulic_thermal、optimize_disp
     各支路阻力 S 与站内导纳 c 用当前实测流量和压差标定，阀门等百分比特性；求解总流量使各支路流量之和与泵曲线一致。
     阀门开度在短时内视为不变（控制器尚未重新调节），所以结果反映的是“调整瞬间的水力再分配”。
   · 调度优化：热泵能源站为线性规划（scipy HiGHS），燃气锅炉为台数动态规划（含启停成本假设）；
-    热电联产机组缺少热电特性数据，不做优化（optimize_power_heat 未实现）。
+    热电联产首站转到 optimize_power_heat（services/chp.py），机组热电特性为 chp_units.toml 中的模拟假设值。
 """
 from __future__ import annotations
 
 import math
-from datetime import datetime
 
 import numpy as np
 from scipy import optimize
@@ -270,19 +269,37 @@ class SimOptService:
                           "阀门开度短时不变；外网温降与流量成反比；稳态室温按机理模型并以当前实测校正"}
 
     # ================================================================ 调度优化
+    def optimize_power_heat(self, source_id: str, horizon: int = 24, sources=None) -> dict:
+        """热电协同优化（optimize_power_heat）：机组参数、煤耗曲线、电价全部取自 chp_units.toml（假设值）。"""
+        from .chp import ChpError, load_config, run
+        src = SOURCE_BY_ID.get(source_id)
+        if src is None or src.kind != "chp":
+            raise SimOptError("NOT_CHP", "热电协同优化只适用于热电联产热源（演示中为 HS01）")
+        try:
+            cfg = load_config()
+        except ChpError as e:
+            raise SimOptError(e.code, e.message) from None
+        if cfg.get("meta", {}).get("source_id") not in (None, source_id):
+            raise SimOptError("NO_UNIT_DATA", f"{src.name} 没有机组热电特性配置（配置文件适用于 {cfg['meta']['source_id']}）")
+        fc = self.ai.forecast(source_id, max(24, horizon), sources)["data"]["forecast"]
+        demand = np.clip(np.array(fc["p50"][:horizon], float), 0, None)
+        try:
+            r = run(cfg, demand, fc["ts"][:horizon], src.name)
+        except ChpError as e:
+            raise SimOptError(e.code, e.message) from None
+        return {"source_id": source_id, **r}
+
     def optimize_dispatch(self, source_id: str, horizon: int = 24, sources=None) -> dict:
         if source_id not in SOURCE_BY_ID:
             raise SimOptError("BAD_SCOPE", "须指定热源")
         src = SOURCE_BY_ID[source_id]
         if src.kind == "chp":
-            return {"source_id": source_id, "source_name": src.name, "optimized": False,
-                    "reason": "热电联产首站的供热量由汽轮机抽汽决定，优化需要机组的热电特性（抽汽量与发电量的关系）和电价，"
-                              "这些数据目前没有，optimize_power_heat 未实现；当前按负荷跟随运行。"}
+            return self.optimize_power_heat(source_id, horizon, sources)
         fc = self.ai.forecast(source_id, max(24, horizon), sources)["data"]["forecast"]
         demand = np.clip(np.array(fc["p50"][:horizon], float), 0, None)
         tout = np.array(fc["tout"][:horizon], float)
         labels = fc["ts"][:horizon]
-        hours = np.array([datetime.strptime(x, "%m-%d %H:%M").hour for x in labels])
+        hours = np.array([int(x.split(" ")[1][:2]) for x in labels])
         price = elec_price(hours)
         if src.kind == "heatpump":
             return self._opt_heatpump(src, demand, tout, labels, hours, price)

@@ -1747,8 +1747,21 @@ def optimize_dispatch(source_id: str, horizon: int = Query(24, ge=12, le=72), p:
     r = S.simopt.optimize_dispatch(see(p, source_id), horizon, p.sources)
     if not r.get("optimized"):
         return env(r, r["reason"])
+    if "assumptions" in r:                                     # 热电联产：转到热电协同优化
+        return _power_heat_env(r)
     c = r["cost"]
     return env(r, f"{r['source_name']}未来 {r['horizon_h']} 小时：优化后 {c['optimized_yuan']} 元，较现行规则节省 {c['saving_yuan']} 元（{c['saving_pct']}%）")
+
+
+def _power_heat_env(r: dict):
+    return env(r, f"{r['source_name']}未来 {r['horizon_h']} 小时热电协同：" + "；".join(r["findings"][:2]),
+               evidence=[{"type": "method", "text": r["method"]}], warnings=r["assumptions"][:2], confidence=0.3)
+
+
+@app.get("/api/optimize/power-heat")
+def optimize_power_heat(source_id: str = "HS01", horizon: int = Query(24, ge=12, le=72),
+                        p: Principal = Depends(need("ai:read"))):
+    return _power_heat_env(S.simopt.optimize_power_heat(see(p, source_id), horizon, p.sources))
 
 
 @app.get("/api/guides")

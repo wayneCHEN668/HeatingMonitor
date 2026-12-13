@@ -42,6 +42,11 @@ from .scada.dispatch import CommandSigner, Dispatcher, GatewayActuator
 from .scada.engine import ScadaEngine
 from .scada.ingest import IngestError, IngestService
 from .scada.model import gateway_of_source
+from .services.assets import AssetError, AssetService
+from .services.diagnose import DiagnoseError, DiagnoseService
+from .services.guides import get_guide, list_guides
+from .services.onboard import OnboardError, QualityService, suggest_mapping
+from .services.simopt import SimOptError, SimOptService
 from .services.viz import COLOR_BY, DATA_REF_FORMS, SOURCE_PARTS, STATION_PARTS, Viewer, VizError, VizService
 from .services.weather_svc import weather_report
 from .sim.history import HistoryStore, now_local
@@ -305,6 +310,11 @@ async def lifespan(app: FastAPI):
     S.ops = OpsService(S.engine, S.control, S.ai, S.kb, S.breaker, MasterData(db=S.db), db=S.db)
     S.service = ServiceDesk(S.ops, S.kb, S.engine, S.control, db=S.db)
     S.viz = VizService(S.store, S.ai, S.analytics, db=S.db)
+    S.assets = AssetService(S.store, S.engine, S.ops.md, db=S.db, ingest=S.ingest, breaker=S.breaker)
+    S.diagnose = DiagnoseService(S.store, S.engine, S.control, S.ops, S.kb, S.ops.md)
+    S.simopt = SimOptService(S.store, S.engine, S.ai, S.ops, S.ops.md)
+    S.quality = QualityService(S.store, S.engine, S.ingest if S.source_mode == "scada" else None)
+    S.viz.assets = S.assets
     S.reports = ReportService(S.analytics, S.ai, S.engine, S.control, S.breaker, S.ops, S.service, S.kb, db=S.db)
     S.clients = {}
     task = asyncio.create_task(ticker())
@@ -353,6 +363,14 @@ async def viz_error(_: Request, e: VizError):
 @app.exception_handler(IngestError)
 async def ingest_error(_: Request, e: IngestError):
     return fail(e.status, e.code, e.message)
+
+
+@app.exception_handler(AssetError)
+@app.exception_handler(DiagnoseError)
+@app.exception_handler(SimOptError)
+@app.exception_handler(OnboardError)
+async def tool_error(_: Request, e):
+    return fail(404 if e.code == "NOT_FOUND" else 400, e.code, e.message)
 
 
 @app.exception_handler(ValueError)
@@ -1601,6 +1619,188 @@ def gateway_commands_list(gateway_id: str | None = None,
                           p: Principal = Depends(need("gateway:manage", "audit:read", any_of=True))):
     rows = [{k: v for k, v in c.items() if k not in ("signature", "nonce")} for c in S.dispatcher.list(gateway_id)]
     return env(rows, f"{len(rows)} 条网关指令")
+
+
+# ================================================================ 数据查询 / 分析诊断 / 预测仿真优化 / 引导 / 接入实施（设计文档第三–八节）
+def _objs(p: Principal, csv: str) -> list[str]:
+    ids = [x.strip().upper() for x in (csv or "").split(",") if x.strip()]
+    return [see(p, x) for x in ids]
+
+
+def _period(start: str | None, end: str | None, days: int):
+    e = datetime.fromisoformat(end) if end else now_local()
+    s_ = datetime.fromisoformat(start) if start else e - timedelta(days=days)
+    if s_ >= e:
+        raise ValueError("开始时间须早于结束时间")
+    return s_, e
+
+
+@app.get("/api/data/topology")
+def data_topology(p: Principal = Depends(need("monitor:read"))):
+    t = S.assets.topology(p.sources)
+    return env(t, f"{len(t['sources'])} 个热源、{len(t['stations'])} 个热力站")
+
+
+@app.get("/api/data/assets/{oid}")
+def data_asset(oid: str, p: Principal = Depends(need("monitor:read"))):
+    a = S.assets.asset(see(p, oid))
+    return env(a, f"{a['name']}：{a['type']}")
+
+
+@app.get("/api/data/query")
+def data_query(objects: str, metrics: str, start: str | None = None, end: str | None = None,
+               days: int = Query(7, ge=1, le=400), grain: str = "day", agg: str | None = None,
+               p: Principal = Depends(need("analytics:read"))):
+    a, b = _period(start, end, days)
+    r = S.assets.query(_objs(p, objects), [m.strip() for m in metrics.split(",") if m.strip()], a, b, grain, agg, p.sources)
+    return env(r, f"{len(r['series'])} 条序列 × {len(r['x'])} 个时间点")
+
+
+@app.get("/api/data/room-temp-stats")
+def data_room_temp(scope: str = "NET", days: int = Query(7, ge=1, le=60), p: Principal = Depends(need("monitor:read"))):
+    r = S.assets.room_temp_stats(see(p, scope), days, p.sources)
+    return env(r, f"近 {days} 天站时达标率 {r['network']['compliance_station_hours']}%；当前估算低于 18℃ 的户 {r['households_now']['below18']} 户")
+
+
+@app.get("/api/analysis/compliance")
+def analysis_compliance(scope: str = "NET", days: int = Query(7, ge=1, le=60), p: Principal = Depends(need("analytics:read"))):
+    r = S.diagnose.room_temp_compliance(see(p, scope), days, p.sources)
+    return env(r, f"平均达标率 {r['overall_compliance']}%：" + "；".join(r["findings"][:2]))
+
+
+@app.get("/api/analysis/compare")
+def analysis_compare(objects: str, metrics: str = "norm_heat,tin,compliance", start: str | None = None,
+                     end: str | None = None, days: int = Query(7, ge=2, le=120), base_start: str | None = None,
+                     base_end: str | None = None, p: Principal = Depends(need("analytics:read"))):
+    a, b = _period(start, end, days)
+    bs = be = None
+    if base_start or base_end:
+        bs, be = _period(base_start, base_end, days)
+    r = S.diagnose.compare(_objs(p, objects), [m.strip() for m in metrics.split(",") if m.strip()], a, b, bs, be, p.sources)
+    return env(r, f"{'两期' if r['mode'] == 'periods' else '多对象'}对比，{len(r['rows'])} 行", evidence=[{"type": "method", "text": r["method"]}])
+
+
+@app.get("/api/analysis/hydraulic")
+def analysis_hydraulic(source_id: str, hours: int = Query(24, ge=6, le=168), p: Principal = Depends(need("ai:read"))):
+    r = S.diagnose.hydraulic_imbalance(see(p, source_id), hours, p.sources)
+    return env(r, f"{r['source_name']}：" + "；".join(r["findings"]), evidence=[{"type": "method", "text": r["method"]}])
+
+
+@app.get("/api/analysis/health")
+def analysis_health(scope: str = "NET", days: int = Query(14, ge=3, le=60), p: Principal = Depends(need("ai:read"))):
+    r = S.diagnose.equipment_health(see(p, scope), days, p.sources)
+    bad = [x for x in r["stations"] if x["issues"]]
+    return env(r, f"{len(bad)} 个站有设备问题" + (f"，最低分 {bad[0]['name']} {bad[0]['score']} 分" if bad else ""))
+
+
+@app.get("/api/analysis/root-cause/{sid}")
+def analysis_root_cause(sid: str, symptom: str = "auto", p: Principal = Depends(need("ai:read"))):
+    r = S.diagnose.root_cause(see_station(p, sid), symptom, p.sources)
+    top = r["hypotheses"][0] if r["hypotheses"] else None
+    return env(r, f"{r['station_name']}{r['symptom_text']}" + (f"，最可能：{top['cause']}（{top['score']}）" if top else ""),
+               warnings=[r["note"]] if r["hypotheses"] else [])
+
+
+@app.get("/api/predict/complaints")
+def predict_complaints(scope: str = "NET", horizon: int = 24, p: Principal = Depends(need("ai:read"))):
+    r = S.simopt.predict_complaints(see(p, scope), horizon, p.sources)
+    top = r["stations"][0] if r["stations"] else None
+    return env(r, f"未来 {horizon} 小时预计投诉约 {r['expected_complaints_total']} 件" +
+               (f"，风险最高 {top['name']}" if top and top["expected_complaints"] else ""),
+               warnings=r["assumptions"][:1], confidence=r["confidence"])
+
+
+class WhatIfBody(BaseModel):
+    scope: str = "NET"
+    tout: float | None = None
+    tout_delta: float = 0.0
+    ts1_delta: dict[str, float] = Field(default_factory=dict)
+    stations: dict[str, dict] = Field(default_factory=dict)
+
+
+@app.post("/api/sim/whatif")
+def sim_whatif(body: WhatIfBody, p: Principal = Depends(need("ai:read"))):
+    scope = see(p, body.scope)
+    for k in list(body.ts1_delta) + list(body.stations):
+        see(p, k)
+    r = S.simopt.whatif(scope=scope, tout=body.tout, tout_delta=body.tout_delta, ts1_delta=body.ts1_delta,
+                        stations=body.stations, sources=p.sources)
+    return env(r, "；".join(r["findings"]))
+
+
+class HydraulicBody(BaseModel):
+    source_id: str
+    valves: dict[str, float] = Field(default_factory=dict)
+    pump_speed_pct: float = 100.0
+    ts1_delta: float = 0.0
+
+
+@app.post("/api/sim/hydraulic")
+def sim_hydraulic(body: HydraulicBody, p: Principal = Depends(need("ai:read"))):
+    r = S.simopt.hydraulic(see(p, body.source_id), body.valves, body.pump_speed_pct, body.ts1_delta)
+    return env(r, f"{r['source_name']}：总流量 {r['network']['flow_tph']['base']}→{r['network']['flow_tph']['scenario']} t/h；"
+               + "；".join(r["findings"][:2]), warnings=[f"模型标定误差 {r['calibration_error_pct']}%"])
+
+
+@app.get("/api/optimize/dispatch")
+def optimize_dispatch(source_id: str, horizon: int = Query(24, ge=12, le=72), p: Principal = Depends(need("ai:read"))):
+    r = S.simopt.optimize_dispatch(see(p, source_id), horizon, p.sources)
+    if not r.get("optimized"):
+        return env(r, r["reason"])
+    c = r["cost"]
+    return env(r, f"{r['source_name']}未来 {r['horizon_h']} 小时：优化后 {c['optimized_yuan']} 元，较现行规则节省 {c['saving_yuan']} 元（{c['saving_pct']}%）")
+
+
+@app.get("/api/guides")
+def guides(p: Principal = Depends(current)):
+    return env(list_guides(p.has))
+
+
+@app.get("/api/guides/{task}")
+def guide(task: str, p: Principal = Depends(current)):
+    g = get_guide(task)
+    if not g:
+        raise HTTPException(404, f"没有“{task}”的操作引导")
+    return env({**g, "allowed": p.has(g["perm"]), "link": f"/guide/{task}"},
+               f"{g['title']}：{len(g['steps'])} 步" + ("" if p.has(g["perm"]) else "（您没有该操作的权限，只能查看步骤）"))
+
+
+class MapBody(BaseModel):
+    object_id: str
+    points: list[dict]
+
+
+class MapConfirm(BaseModel):
+    items: list[dict]
+
+
+@app.post("/api/onboard/map-points")
+def onboard_map(body: MapBody, p: Principal = Depends(need("monitor:read"))):
+    r = suggest_mapping(see(p, body.object_id), body.points)
+    sm = r["summary"]
+    return env(r, f"{sm['total']} 个原始点：自动匹配 {sm['auto']} 个，需人工确认 {sm['review']} 个"
+               + (f"；缺少必需点 {'、'.join(sm['missing_required'])}" if sm["missing_required"] else ""))
+
+
+@app.post("/api/onboard/map-points/confirm")
+def onboard_confirm(body: MapConfirm, p: Principal = Depends(need("gateway:manage", human=True))):
+    done = []
+    for it in body.items:
+        tag = str(it.get("tag", ""))
+        if tag not in S.ingest.points:
+            raise IngestError("NOT_FOUND", f"标准点位 {tag} 不存在", 404)
+        see(p, S.ingest.points[tag]["object_id"])
+        S.ingest.update_point(tag, {"field_tag": str(it.get("field_tag", ""))[:96], "scale": float(it.get("scale", 1.0)),
+                                    "offset": float(it.get("offset", 0.0)), "confirmed": True})
+        done.append(tag)
+    S.control._audit("point_mapping", p.label, "-", {"tags": done}, "confirmed")
+    return env({"confirmed": done, "version": S.ingest.version}, f"已确认 {len(done)} 个点位映射（点表版本 {S.ingest.version}）")
+
+
+@app.get("/api/onboard/quality/{oid}")
+def onboard_quality(oid: str, days: int = Query(7, ge=1, le=60), p: Principal = Depends(need("monitor:read"))):
+    r = S.quality.check(see(p, oid), days)
+    return env(r, f"数据质量 {r['score']} 分（{r['grade']}）" + (f"：{r['issues'][0]['text']}" if r["issues"] else ""))
 
 
 @app.get("/api/health")

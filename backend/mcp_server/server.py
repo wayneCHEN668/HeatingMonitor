@@ -44,6 +44,12 @@ TOOL_PERM = {
     "service_handoff_to_dispatch": "service:write",
     "doc_generate_report": "report:write",
     "viz_render": "monitor:read",
+    "data_get_topology": "monitor:read", "data_get_asset": "monitor:read", "data_query_metrics": "analytics:read",
+    "data_get_room_temp_stats": "monitor:read", "analyze_room_temp_compliance": "analytics:read",
+    "analyze_compare": "analytics:read", "analyze_hydraulic_imbalance": "ai:read", "analyze_equipment_health": "ai:read",
+    "analyze_root_cause": "ai:read", "predict_complaints": "ai:read", "sim_scenario_whatif": "ai:read",
+    "sim_hydraulic_thermal": "ai:read", "optimize_dispatch": "ai:read", "guide_show_steps": "monitor:read",
+    "onboard_map_points": "monitor:read", "onboard_check_data_quality": "monitor:read",
 }
 
 INSTRUCTIONS = """你连接的是城市集中供热热网监控系统，只能看到并操作数据范围内的热源（HSxx）和热力站（STxx）。
@@ -66,7 +72,9 @@ INSTRUCTIONS = """你连接的是城市集中供热热网监控系统，只能�
 9. 用户要日报、周报、节能报告时调用 doc_generate_report，把返回的链接和关键结论告诉用户；转述报告时只引用
    key_findings 里的数字，不要自行计算或改写数值。事故报告需要人工（审计权限）生成和审核。
 10. 需要画图或在管网/工艺图上指给用户看时调用 viz_render：图表只填 data_ref（来自其他工具的返回）和字段名，
-   不要把数值抄进参数；把返回的链接给用户，提示可以固定到工作台。"""
+   不要把数值抄进参数；把返回的链接给用户，提示可以固定到工作台。
+11. 诊断类结论（水力失调、设备健康、根因）是按证据排序的候选，转述时说明“需现场确认”；投诉预测的强度参数是假设值，
+   只用于排序预警；仿真与优化结果附带方法和假设，转述时一并说明。操作类问题用 guide_show_steps 给出页面引导链接。"""
 
 
 class ToolError(TypedDict):
@@ -775,6 +783,159 @@ def build_server(api: HeatnetAPI, *, audit: bool = True, client_label: str = "")
         d = r["data"]
         return envelope(r["summary"], {k: d[k] for k in ("viz_id", "mode", "title", "description", "link")},
                         evidence=["数据由平台按查看者权限实时取数，未经模型"])
+
+    # ================================================================ 数据查询（补充）
+    @tool("data_get_topology", "R0", "管网拓扑")
+    def data_get_topology() -> Envelope:
+        """返回数据范围内的热源、热力站、供热关系（谁带哪些站）、估算管长、楼栋与户数。坐标是拓扑示意坐标。"""
+        d = api.get("/api/data/topology")
+        return envelope(f"{len(d['sources'])} 个热源、{len(d['stations'])} 个热力站", d)
+
+    @tool("data_get_asset", "R0", "设备台账")
+    def data_get_asset(object_id: ID) -> Envelope:
+        """返回热源或热力站的台账：设计参数（设计负荷、供回水温度、换热器 UA、设计流量）、设备清单、采集点数、
+        楼栋户数、配置与当前有效自治等级。"""
+        d = api.get(f"/api/data/assets/{object_id.strip().upper()}")
+        return envelope(f"{d['name']}台账", d)
+
+    @tool("data_query_metrics", "R0", "通用指标查询")
+    def data_query_metrics(
+        objects: Annotated[list[str], Field(description="对象 ID 列表，如 [\"ST01\",\"ST02\"] 或 [\"HS01\"]")],
+        metrics: Annotated[list[str], Field(description="指标名，如 heat_gj、tin、ts2、elec_kwh、water_t、gas_nm3")],
+        days: Annotated[int, Field(ge=1, le=400)] = 7,
+        grain: Annotated[Literal["hour", "day", "week"], Field()] = "day",
+        agg: Annotated[Literal["avg", "sum", "min", "max"] | None, Field(description="默认：累计量求和，其余取平均")] = None,
+    ) -> Envelope:
+        """按对象 × 指标 × 时间粒度聚合历史数据，只返回各序列统计摘要；完整序列用 data_ref 交给 viz_render 画图。"""
+        qs = f"objects={','.join(objects)}&metrics={','.join(metrics)}&days={days}&grain={grain}" + (f"&agg={agg}" if agg else "")
+        d = api.get("/api/data/query", objects=",".join(objects), metrics=",".join(metrics), days=days, grain=grain, agg=agg)
+        out = [{k: x[k] for k in ("object_id", "object_name", "metric", "label", "unit", "agg", "stats")} for x in d["series"]]
+        return envelope(f"{len(out)} 条序列 × {len(d['x'])} 个时间点", {"series": out, "x_first": d["x"][:1], "x_last": d["x"][-1:]},
+                        data_ref=f"/api/data/query?{qs}")
+
+    @tool("data_get_room_temp_stats", "R0", "室温统计")
+    def data_get_room_temp_stats(scope_id: ID = "NET", days: Annotated[int, Field(ge=1, le=60)] = 7) -> Envelope:
+        """各站室温分布（均值、P10/P50/P90、低于 18℃/16℃、高于 23.5℃ 的小时数、达标率），以及当前各户估算室温分布（非实测）。"""
+        r = api.get_env("/api/data/room-temp-stats", scope=scope_id, days=days)
+        return envelope(r["summary"], r["data"])
+
+    # ================================================================ 分析诊断（补充）
+    @tool("analyze_room_temp_compliance", "R1", "室温达标分析")
+    def analyze_room_temp_compliance(scope_id: ID = "NET", days: Annotated[int, Field(ge=1, le=60)] = 7) -> Envelope:
+        """按站统计室温达标率、欠热/过热小时、估算受影响户数，逐日达标趋势，并给出主要问题。"""
+        r = api.get_env("/api/analysis/compliance", scope=scope_id, days=days)
+        d = r["data"]
+        return envelope(r["summary"], {k: d[k] for k in ("overall_compliance", "stations", "daily", "findings", "method")})
+
+    @tool("analyze_compare", "R1", "对比分析")
+    def analyze_compare(
+        objects: Annotated[list[str], Field(description="对象 ID 列表；两期对比时通常只给 1 个")],
+        metrics: Annotated[list[Literal["norm_heat", "tin", "unit_water", "unit_elec", "compliance", "heat_gj"]], Field()] = ["norm_heat", "tin", "compliance"],
+        days: Annotated[int, Field(ge=2, le=120, description="本期天数（截至现在）")] = 7,
+        base_start: Annotated[str | None, Field(description="基准期开始（YYYY-MM-DD），给出则做两期对比")] = None,
+        base_end: Annotated[str | None, Field(description="基准期结束（YYYY-MM-DD）")] = None,
+    ) -> Envelope:
+        """多对象同期对比（排名、相对均值）或同一对象两期对比（差值与 Welch t 检验 p 值）。单耗做度日数修正。"""
+        r = api.get_env("/api/analysis/compare", objects=",".join(objects), metrics=",".join(metrics), days=days,
+                        base_start=base_start, base_end=base_end)
+        return envelope(r["summary"], r["data"], evidence=[r["data"]["method"]])
+
+    @tool("analyze_hydraulic_imbalance", "R1", "水力失调分析")
+    def analyze_hydraulic_imbalance(source_id: Annotated[str, Field(description="热源 ID（一个管网）")],
+                                    hours: Annotated[int, Field(ge=6, le=168)] = 24) -> Envelope:
+        """计算管网内各站水力失调度 x = 实际一次流量 / 达到 20℃ 所需流量（机理模型反解），判定欠流/过流/供温不足，
+        检验“近热远冷”（失调度与距离的秩相关），并给出平衡建议。"""
+        r = api.get_env("/api/analysis/hydraulic", source_id=source_id, hours=hours)
+        return envelope(r["summary"], r["data"], evidence=[r["data"]["method"]])
+
+    @tool("analyze_equipment_health", "R1", "设备健康评估")
+    def analyze_equipment_health(scope_id: ID = "NET", days: Annotated[int, Field(ge=3, le=60)] = 14) -> Envelope:
+        """评估各站换热器（传热系数趋势）、测温/计量（一二次热量平衡）、调节阀（饱和、振荡）、循环泵（相似定律）、
+        补水（泄漏）的健康状况，给出 0–100 分和问题清单。"""
+        r = api.get_env("/api/analysis/health", scope=scope_id, days=days)
+        rows = [{k: x[k] for k in ("station_id", "name", "score", "grade", "issues")} for x in r["data"]["stations"]]
+        return envelope(r["summary"], {"stations": rows, "method": r["data"]["method"]})
+
+    @tool("analyze_root_cause", "R1", "根因分析")
+    def analyze_root_cause(station_id: STATION,
+                           symptom: Annotated[Literal["auto", "tin_low", "tin_high", "makeup_high", "heat_imbalance"], Field()] = "auto"
+                           ) -> Envelope:
+        """针对一个热力站的症状（室温偏低/偏高、补水异常、热量偏差），逐条检验候选原因（一次供温、水力失调、曲线设定、
+        阀门/控制、二次侧循环、气温骤降、近期调控、楼栋问题等），按证据得分排序并给出现场检查建议和相似案例。"""
+        r = api.get_env(f"/api/analysis/root-cause/{station_id.strip().upper()}", symptom=symptom)
+        return envelope(r["summary"], r["data"], warnings=r["warnings"])
+
+    # ================================================================ 预测仿真优化（补充）
+    @tool("predict_complaints", "R1", "投诉预测")
+    def predict_complaints(scope_id: ID = "NET", horizon_hours: Annotated[Literal[24, 48, 72], Field()] = 24) -> Envelope:
+        """按气象预报和当前设定推算各站、各楼栋未来室温，估计低于 18℃ 的户数和预计投诉件数，列出高风险楼栋。
+        投诉强度为假设值，结果用于排序预警。"""
+        r = api.get_env("/api/predict/complaints", scope=scope_id, horizon=horizon_hours)
+        d = r["data"]
+        return envelope(r["summary"], {k: d[k] for k in ("expected_complaints_total", "stations", "buildings_at_risk", "assumptions")},
+                        warnings=r["warnings"], confidence=d["confidence"])
+
+    @tool("sim_scenario_whatif", "R1", "情景推演")
+    def sim_scenario_whatif(
+        scope_id: ID = "NET",
+        tout: Annotated[float | None, Field(description="假设的室外温度（℃）")] = None,
+        tout_delta: Annotated[float, Field(description="室外温度变化量（℃），如 -8 表示降温 8℃")] = 0.0,
+        source_ts1_delta: Annotated[dict[str, float] | None, Field(description="热源出口温度变化，如 {\"HS02\": -5}")] = None,
+        station_changes: Annotated[dict[str, dict] | None, Field(description="站点参数变化，如 {\"ST10\": {\"curve_offset\": 3}}；"
+                                                                             "可用 curve_offset、ts2_fixed、valve、freq、mode")] = None,
+    ) -> Envelope:
+        """稳态推演：给定降温、热源出口温度或站点设定变化，计算各站室温、供温、热量和热源负荷率的变化。不改变任何设备。"""
+        r = api.post("/api/sim/whatif", {"scope": scope_id, "tout": tout, "tout_delta": tout_delta,
+                                         "ts1_delta": source_ts1_delta or {}, "stations": station_changes or {}})
+        return envelope(r["summary"], r["data"])
+
+    @tool("sim_hydraulic_thermal", "R1", "管网水力热力仿真")
+    def sim_hydraulic_thermal(
+        source_id: Annotated[str, Field(description="热源 ID（一个管网）")],
+        valves: Annotated[dict[str, float] | None, Field(description="站点阀门开度变化，如 {\"ST09\": 40}")] = None,
+        pump_speed_pct: Annotated[float, Field(ge=50, le=110, description="热源循环泵转速（额定的百分比）")] = 100.0,
+        source_ts1_delta: Annotated[float, Field(description="热源出口温度变化（℃）")] = 0.0,
+    ) -> Envelope:
+        """管网水力再分配仿真：调整某站阀门或循环泵转速后，各站流量、资用压差、供温和稳态室温如何变化（体现站间水力耦合）。
+        模型按当前实测标定，返回标定误差；阀门短时视为不变。"""
+        r = api.post("/api/sim/hydraulic", {"source_id": source_id, "valves": valves or {}, "pump_speed_pct": pump_speed_pct,
+                                            "ts1_delta": source_ts1_delta})
+        return envelope(r["summary"], r["data"], warnings=r["warnings"])
+
+    @tool("optimize_dispatch", "R1", "热源调度优化")
+    def optimize_dispatch(source_id: Annotated[str, Field(description="热源 ID")],
+                          horizon_hours: Annotated[int, Field(ge=12, le=72)] = 24) -> Envelope:
+        """按负荷预测优化热源运行：热泵能源站做热泵/电极锅炉/蓄热罐的峰谷电价线性规划，燃气锅炉房做运行台数动态规划；
+        返回逐时计划和相对现行规则的成本节省。热电联产首站缺少热电特性数据，不做优化。只给计划，不下发。"""
+        r = api.get_env("/api/optimize/dispatch", source_id=source_id, horizon=horizon_hours)
+        d = r["data"]
+        return envelope(r["summary"], {k: d.get(k) for k in ("optimized", "cost", "reason", "method")} |
+                        {"schedule_head": (d.get("schedule") or [])[:6]})
+
+    # ================================================================ 引导与接入实施
+    @tool("guide_show_steps", "R0", "操作引导")
+    def guide_show_steps(task: Annotated[Literal["climate_curve", "valve_opening", "approve_command", "breaker_reset",
+                                                 "generate_report", "dispatch_workorder", "register_request", "gateway_token"],
+                                         Field(description="要引导的操作")]) -> Envelope:
+        """返回某项平台操作的分步说明和引导链接；用户打开链接后，平台会在对应页面上逐步高亮操作位置。"""
+        r = api.get_env(f"/api/guides/{task}")
+        return envelope(r["summary"], r["data"])
+
+    @tool("onboard_map_points", "R1", "点位映射建议")
+    def onboard_map_points(
+        object_id: ID,
+        points: Annotated[list[dict], Field(description="原始点位列表，每项 {field_tag, description?, unit?, range?}")],
+    ) -> Envelope:
+        """把新站点的原始点表映射到标准物模型：给每个原始点推荐标准点位、置信度、单位换算和备选，标出需人工确认的点和缺失的必需点。
+        只生成建议；写入点表须管理员在“接入管理”页确认。"""
+        r = api.post("/api/onboard/map-points", {"object_id": object_id, "points": points})
+        return envelope(r["summary"], r["data"])
+
+    @tool("onboard_check_data_quality", "R1", "数据质量体检")
+    def onboard_check_data_quality(object_id: ID, days: Annotated[int, Field(ge=1, le=60)] = 7) -> Envelope:
+        """检查一个对象的数据质量：完整率、卡死、跳变、超量程、物理矛盾（供温低于回温、一二次侧热量不平衡）以及采样新鲜度，给出评分和问题。"""
+        r = api.get_env(f"/api/onboard/quality/{object_id.strip().upper()}", days=days)
+        return envelope(r["summary"], r["data"])
 
     # ================================================================ 调控执行（仅调度智能体）
     @tool("control_get_autonomy_policy", "R0", "查询自治等级与安全边界")

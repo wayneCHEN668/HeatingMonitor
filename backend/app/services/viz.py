@@ -38,6 +38,7 @@ DATA_REF_FORMS = [
     "/api/analytics/energy?days=1-60[&view=stations]   修正单耗逐日趋势，或各站对标（view=stations）",
     "/api/ai/effect/{站ID}[?switch=YYYY-MM-DDTHH:MM]   调控效果逐日序列（处理站 vs 对照组）",
     "/api/realtime   各站实时值（按站分类）",
+    "/api/data/query?objects=ST01,ST02&metrics=tin&days=7&grain=day   通用指标查询（data_query_metrics 的 data_ref）",
 ]
 
 
@@ -81,6 +82,7 @@ class Viewer:
 class VizService:
     def __init__(self, store, ai, analytics, db=None):
         self.store, self.ai, self.analytics = store, ai, analytics
+        self.assets = None              # AssetService，由 main 注入（data_query 的 data_ref 用）
         self.db = db
         self.lock = threading.RLock()
         self.items: dict[str, dict] = {}
@@ -183,6 +185,16 @@ class VizService:
                     "fields": {"treat": {"label": "本站修正单耗", "unit": "kJ/(m²·℃·d)", "values": [r["treat"] for r in s]},
                                "control": {"label": "对照组修正单耗", "unit": "kJ/(m²·℃·d)", "values": [r["control"] for r in s]},
                                "tin": {"label": "本站室温", "unit": "℃", "values": [r["tin"] for r in s]}}}
+        if path == "/api/data/query" and getattr(self, "assets", None) is not None:
+            v.need("analytics:read")
+            objs = [v.see(x) for x in (q.get("objects") or "").split(",") if x.strip()]
+            mets = [x.strip() for x in (q.get("metrics") or "").split(",") if x.strip()]
+            end = now_local()
+            r = self.assets.query(objs, mets, end - timedelta(days=num("days", 1, 400, 7)), end, q.get("grain", "day"),
+                                  q.get("agg"), v.sources)
+            return {"kind": "time", "title": "指标查询", "x": r["x"],
+                    "fields": {f"{x['object_id']}.{x['metric']}": {"label": f"{x['object_name']} {x['label']}", "unit": x["unit"],
+                                                                   "values": x["values"]} for x in r["series"]}}
         if path == "/api/realtime":
             v.need("monitor:read")
             snap = v.snapshot()

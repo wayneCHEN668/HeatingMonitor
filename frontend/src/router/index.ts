@@ -9,6 +9,7 @@ export const menus = [
   { path: '/stations', title: '热力站监控', icon: 'OfficeBuilding', perm: ['monitor:read'] },
   { path: '/analytics', title: '统计分析', icon: 'TrendCharts', perm: ['analytics:read'] },
   { path: '/ai', title: 'AI 运行分析', icon: 'MagicStick', perm: ['ai:read'] },
+  { path: '/advanced', title: '诊断与仿真', icon: 'DataAnalysis', perm: ['ai:read', 'analytics:read'] },
   { path: '/commands', title: '调控与审计', icon: 'Operation', perm: ['control:draft', 'control:approve', 'audit:read'] },
   { path: '/alarms', title: '报警中心', icon: 'Bell', perm: ['monitor:read'] },
   { path: '/ops', title: '运维工单', icon: 'SetUp', perm: ['ops:read'] },
@@ -16,6 +17,8 @@ export const menus = [
   { path: '/reports', title: '报告中心', icon: 'Document', perm: ['report:read'] },
   { path: '/kb', title: '知识库', icon: 'Reading', perm: ['kb:read'] },
   { path: '/agents', title: '智能体授权', icon: 'Key', perm: ['agent:delegate'] },
+  { path: '/integration', title: '接入管理', icon: 'Connection', perm: ['gateway:manage', 'audit:read'] },
+  { path: '/users', title: '用户管理', icon: 'User', perm: ['user:manage'] },
 ]
 
 const permOf = (path: string) => menus.find((m) => path === m.path || path.startsWith(m.path + '/'))?.perm
@@ -40,6 +43,10 @@ const router = createRouter({
     { path: '/reports/:id', component: () => import('@/views/Reports.vue'), meta: { title: '报告' } },
     { path: '/workbench', component: () => import('@/views/Workbench.vue'), meta: { title: '我的工作台' } },
     { path: '/viz/:id', component: () => import('@/views/Viz.vue'), meta: { title: '可视化' } },
+    { path: '/advanced', component: () => import('@/views/Advanced.vue'), meta: { title: '诊断与仿真' } },
+    { path: '/integration', component: () => import('@/views/Integration.vue'), meta: { title: '接入管理' } },
+    { path: '/users', component: () => import('@/views/Users.vue'), meta: { title: '用户管理' } },
+    { path: '/guide/:task', component: () => import('@/views/GuideRedirect.vue'), meta: { title: '操作引导' } },
     { path: '/kb', component: () => import('@/views/KnowledgeBase.vue'), meta: { title: '知识库' } },
     { path: '/agents', component: () => import('@/views/AgentTokens.vue'), meta: { title: '智能体授权' } },
     { path: '/forbidden', component: () => import('@/views/Forbidden.vue'), meta: { title: '无权访问' } },

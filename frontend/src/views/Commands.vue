@@ -2,7 +2,7 @@
   <div class="page">
     <el-tabs v-model="tab">
       <el-tab-pane v-if="auth.hasAny('control:draft', 'control:approve')" name="approve">
-        <template #label>待审批 <el-badge v-if="pending.length" :value="pending.length" class="tab-badge" /></template>
+        <template #label><span data-guide="tab-pending">待审批</span> <el-badge v-if="pending.length" :value="pending.length" class="tab-badge" /></template>
         <div class="panel bar">
           <template v-if="auth.has('control:approve')">
             <span class="muted">审批人：<b>{{ auth.me?.label }}</b></span>
@@ -11,7 +11,7 @@
           <span v-else class="muted small">以下为待值班调度长审批的请求（只读）。你提交的请求批准后，可在“草案”页下发。</span>
         </div>
         <el-empty v-if="!pending.length" description="暂无待审批的调控请求" />
-        <div v-for="d in pending" :key="d.draft_id" class="panel req">
+        <div v-for="d in pending" :key="d.draft_id" class="panel req" data-guide="pending-list">
           <div class="req-head">
             <el-tag size="small" :type="d.source === 'ai' ? 'success' : 'info'" effect="dark">{{ d.source === 'ai' ? 'AI' : '人工' }}</el-tag>
             <b>{{ d.station_name }}</b> · {{ d.param_text }}
@@ -44,12 +44,12 @@
           <div v-if="auth.has('control:approve')" class="ops">
             <el-input v-model="comments[d.draft_id]" size="small" placeholder="审批意见（可选）" style="max-width: 360px" />
             <el-button size="small" type="danger" plain @click="decide(d, false)">驳回</el-button>
-            <el-button size="small" type="primary" @click="decide(d, true)">批准并签发令牌</el-button>
+            <el-button data-guide="approve-button" size="small" type="primary" @click="decide(d, true)">批准并签发令牌</el-button>
             <el-button size="small" link @click="router.push(`/stations/${d.station_id}`)">查看站点 →</el-button>
           </div>
         </div>
       </el-tab-pane>
-      <el-tab-pane name="breaker">
+      <el-tab-pane name="breaker" data-guide="tab-breaker">
         <template #label>熔断 <el-badge v-if="tripped" :value="tripped" type="danger" class="tab-badge" /></template>
         <BreakerPanel v-if="tab === 'breaker'" />
       </el-tab-pane>
@@ -64,12 +64,20 @@
             <el-table-column label="来源" width="70"><template #default="{ row }"><el-tag size="small" :type="row.source === 'ai' ? 'success' : 'info'">{{ row.source === 'ai' ? 'AI' : '人工' }}</el-tag></template></el-table-column>
             <el-table-column prop="executed_by" label="执行人" width="170" show-overflow-tooltip />
             <el-table-column prop="approver" label="审批" width="130" />
-            <el-table-column label="回执" width="80"><template #default="{ row }">{{ row.ack.latency_ms }}ms</template></el-table-column>
-            <el-table-column label="状态" width="90">
-              <template #default="{ row }"><el-tag size="small" :type="row.status === 'executed' ? 'success' : 'info'">{{ row.status === 'executed' ? '已执行' : '已回滚' }}</el-tag></template>
+            <el-table-column label="回执" width="110"><template #default="{ row }">
+              <span v-if="row.ack.latency_ms">{{ row.ack.latency_ms }}ms</span>
+              <el-tooltip v-else-if="row.ack.gateway_command_id" :content="`网关指令 ${row.ack.gateway_command_id}：${row.ack.status}${row.ack.reason ? '，' + row.ack.reason : ''}`">
+                <span class="muted">{{ row.ack.status }}</span></el-tooltip>
+            </template></el-table-column>
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tooltip :disabled="!row.ack?.reason" :content="row.ack?.reason || ''">
+                  <el-tag size="small" :type="CMD_STATUS[row.status]?.[1] ?? 'info'">{{ CMD_STATUS[row.status]?.[0] ?? row.status }}</el-tag>
+                </el-tooltip>
+              </template>
             </el-table-column>
             <el-table-column label="操作" width="90">
-              <template #default="{ row }"><el-button v-if="row.status === 'executed' && auth.has('control:execute')" size="small" link type="danger" @click="rollback(row)">回滚</el-button></template>
+              <template #default="{ row }"><el-button v-if="['executed', 'unconfirmed'].includes(row.status) && auth.has('control:execute')" size="small" link type="danger" @click="rollback(row)">回滚</el-button></template>
             </el-table-column>
             <el-table-column v-if="auth.has('kb:write')" label="" width="96">
               <template #default="{ row }"><el-button size="small" link @click="caseCmd = row; caseOpen = true">沉淀为案例</el-button></template>
@@ -139,6 +147,11 @@ import CaseFormDialog from '@/components/kb/CaseFormDialog.vue'
 import { useRealtime } from '@/stores/realtime'
 import { fmt } from '@/utils/format'
 
+// 指令状态：SCADA 模式下经网关下发，回读确认后才算“已执行”
+const CMD_STATUS: Record<string, [string, string]> = {
+  executed: ['已执行', 'success'], rolled_back: ['已回滚', 'info'], dispatching: ['下发中', 'warning'],
+  rolling_back: ['回滚中', 'warning'], failed: ['未生效', 'danger'], unconfirmed: ['未确认', 'danger'],
+}
 const STATUS: Record<string, string> = {
   revoked: '令牌作废（熔断）', cancelled: '已取消（熔断）',
   drafted: '已草拟', checked: '已校验', blocked: '已拦截', pending_approval: '待审批', approved: '已批准',

@@ -40,7 +40,7 @@
     </div>
 
     <!-- 远程控制 -->
-    <div class="panel" v-if="settings && policy && auth.has('control:draft')">
+    <div class="panel" v-if="settings && policy && auth.has('control:draft')" data-guide="station-control">
       <div class="panel-title">
         远程控制
         <span class="sub">当前：{{ MODE_TEXT[settings.mode] }} · 阀门设定 {{ fmt(settings.valve_set) }}% · 泵 {{ fmt(settings.freq) }}Hz
@@ -48,15 +48,15 @@
       </div>
       <el-tabs v-model="tab">
         <el-tab-pane label="气候补偿曲线" name="curve">
-          <ClimateCurveEditor v-model="newCurve" :current="settings.curve" :recommended="aiCurve" :tout="d.tout"
+          <ClimateCurveEditor data-guide="curve-editor" v-model="newCurve" :current="settings.curve" :recommended="aiCurve" :tout="d.tout"
                               :lo="policy.params.climate_curve.min" :hi="policy.params.climate_curve.max" />
           <div class="act">
             <el-input v-model="reason" placeholder="调整原因（写入审计）" size="small" style="max-width: 360px" />
-            <el-button type="primary" :disabled="!curveChanged" @click="send('climate_curve', newCurve)">下发曲线</el-button>
+            <el-button data-guide="command-submit" type="primary" :disabled="!curveChanged" @click="send('climate_curve', newCurve)">下发曲线</el-button>
             <span v-if="aiSummary" class="muted small">AI：{{ aiSummary }}</span>
           </div>
         </el-tab-pane>
-        <el-tab-pane label="阀门开度" name="valve">
+        <el-tab-pane label="阀门开度" name="valve" data-guide="valve-control">
           <div class="ctl">
             <div class="ctl-row">
               <span class="lbl">目标开度</span>

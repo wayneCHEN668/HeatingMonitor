@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" :title="`调控指令下发 · ${draft?.station_name ?? ''}`" width="760px" :close-on-click-modal="false"
+  <el-dialog data-guide="command-wizard" v-model="visible" :title="`调控指令下发 · ${draft?.station_name ?? ''}`" width="760px" :close-on-click-modal="false"
              destroy-on-close @closed="cleanup">
     <el-steps :active="step" finish-status="success" align-center class="steps">
       <el-step title="草拟" />

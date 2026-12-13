@@ -37,9 +37,22 @@
               <el-icon :size="18"><Bell /></el-icon>
             </el-badge>
           </router-link>
+          <el-tooltip :content="rt.snap.source_mode === 'scada' ? '数据来自 SCADA 采集网关' : '数据来自内置仿真器（演示）'">
+            <el-tag size="small" :type="rt.snap.source_mode === 'scada' ? 'success' : 'info'" effect="plain">
+              {{ rt.snap.source_mode === 'scada' ? 'SCADA' : '仿真' }}</el-tag>
+          </el-tooltip>
           <span class="conn"><i class="dot" :class="rt.connected ? 'on' : 'off'" />{{ rt.connected ? '实时' : '轮询' }}</span>
           <span class="num muted clock">{{ rt.snap.ts.replace('T', ' ') }}</span>
         </div>
+        <el-dropdown v-if="auth.me" trigger="click" @command="(t: string) => router.push(`/guide/${t}`)" @visible-change="loadGuides">
+          <el-icon :size="18" class="help"><QuestionFilled /></el-icon>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item disabled>操作引导</el-dropdown-item>
+              <el-dropdown-item v-for="g in guides" :key="g.task" :command="g.task" :disabled="!g.allowed">{{ g.title }}</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <el-dropdown v-if="auth.me" trigger="click" @command="onUser">
           <span class="user">
             <el-icon><UserFilled /></el-icon>{{ auth.me.name }}<span class="muted role">{{ auth.me.role_name }}</span>
@@ -48,6 +61,7 @@
             <el-dropdown-menu>
               <el-dropdown-item disabled>{{ auth.me.username }} · {{ auth.me.scope.global ? '全网' : rt.meta?.scope?.name }}</el-dropdown-item>
               <el-dropdown-item v-if="auth.has('agent:delegate')" command="agents">智能体授权</el-dropdown-item>
+              <el-dropdown-item v-if="auth.me.kind === 'human'" command="password">修改密码</el-dropdown-item>
               <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
             </el-dropdown-menu>
           </template>
@@ -62,6 +76,15 @@
         </router-view>
       </el-main>
     </el-container>
+    <GuideTour />
+    <el-dialog v-model="pwOpen" title="修改密码" width="380px">
+      <el-form label-width="72px" size="small">
+        <el-form-item label="原密码"><el-input v-model="pw.old" type="password" show-password /></el-form-item>
+        <el-form-item label="新密码"><el-input v-model="pw.new1" type="password" show-password placeholder="至少 8 位" /></el-form-item>
+        <el-form-item label="确认"><el-input v-model="pw.new2" type="password" show-password /></el-form-item>
+      </el-form>
+      <template #footer><el-button @click="pwOpen = false">取消</el-button><el-button type="primary" @click="changePw">确定</el-button></template>
+    </el-dialog>
   </el-container>
 </template>
 
@@ -69,13 +92,15 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Bell, DataBoard, Document, Grid, Headset, Key, MagicStick, OfficeBuilding, Operation, Reading, SetUp, Sunny, TrendCharts, UserFilled } from '@element-plus/icons-vue'
+import { Bell, Connection, DataAnalysis, DataBoard, Document, Grid, Headset, Key, MagicStick, OfficeBuilding, Operation, QuestionFilled, Reading, SetUp, Sunny, TrendCharts, User, UserFilled } from '@element-plus/icons-vue'
+import GuideTour from './components/GuideTour.vue'
+import { api, getData } from './api/http'
 import { menus } from './router'
 import { useAuth } from './stores/auth'
 import { useRealtime } from './stores/realtime'
 import { fmt } from './utils/format'
 
-const icons: Record<string, any> = { DataBoard, Grid, Sunny, OfficeBuilding, TrendCharts, MagicStick, Operation, Bell, SetUp, Headset, Document, Key, Reading }
+const icons: Record<string, any> = { DataAnalysis, Connection, User, DataBoard, Grid, Sunny, OfficeBuilding, TrendCharts, MagicStick, Operation, Bell, SetUp, Headset, Document, Key, Reading }
 const rt = useRealtime()
 const auth = useAuth()
 const route = useRoute()
@@ -103,8 +128,26 @@ watch(
   },
 )
 
+const guides = ref<any[]>([])
+async function loadGuides(v: boolean) {
+  if (v && !guides.value.length) guides.value = await getData<any[]>('/api/guides')
+}
+const pwOpen = ref(false)
+const pw = ref({ old: '', new1: '', new2: '' })
+async function changePw() {
+  if (pw.value.new1 !== pw.value.new2) return ElMessage.warning('两次输入的新密码不一致')
+  try {
+    ElMessage.success((await api.post<any>('/api/auth/password', { old_password: pw.value.old, new_password: pw.value.new1 })).summary)
+    pwOpen.value = false
+    pw.value = { old: '', new1: '', new2: '' }
+  } catch (e: any) {
+    ElMessage.error(e.message)
+  }
+}
+
 async function onUser(cmd: string) {
   if (cmd === 'agents') router.push('/agents')
+  if (cmd === 'password') pwOpen.value = true
   if (cmd === 'logout') {
     await auth.logout()
     router.replace('/login')
@@ -124,6 +167,7 @@ async function onUser(cmd: string) {
 .scope-tag { font-weight: 400; }
 .user { display: flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text); white-space: nowrap; outline: none; }
 .user .role { font-size: 12px; }
+.help { cursor: pointer; color: var(--muted); outline: none; }
 .stats { display: flex; align-items: center; gap: 18px; font-size: 13px; color: var(--muted); white-space: nowrap; overflow-x: auto; }
 .stats b { color: var(--text); font-size: 15px; margin: 0 2px; }
 .stats b.supply { color: var(--supply); }

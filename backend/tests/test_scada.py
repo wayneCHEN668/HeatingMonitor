@@ -222,8 +222,9 @@ def test_push_mode(env):
     did, token = draft_exec(c, "ST11", cur - 1)
     cmd = c.post(f"/api/control/drafts/{did}/execute", headers=H(c.s["dispatcher"]), json={"token": token}).json()["data"]
     import time
-    for _ in range(50):                              # 推送在后台线程中进行
-        if S.dispatcher.cmds[cmd["ack"]["gateway_command_id"]]["status"] != "issued":
+    gid = cmd["ack"]["gateway_command_id"]
+    for _ in range(100):                             # 推送在后台线程中进行：等网关写完并排上回读确认
+        if any(x[2]["command_id"] == gid for x in sim.confirm_queue):
             break
         time.sleep(0.05)
     sim.process_confirms(force=True)
@@ -262,6 +263,10 @@ def test_ingest_refused_in_sim_mode():
             tok = c.post("/api/gateways/GW-HS01/token", headers=H(admin)).json()["data"]["token"]
             r = c.post("/api/ingest/realtime", headers=H(tok), json={"gateway_id": "GW-HS01", "points": []})
             assert r.status_code == 409 and r.json()["error"]["code"] == "SIM_MODE"
+            # 接入管理页在仿真模式下也要能打开：网关全部离线、点表可查
+            g = c.get("/api/gateways", headers=H(admin)).json()["data"]
+            assert g["mode"] == "sim" and len(g["gateways"]) == 3 and not any(x["online"] for x in g["gateways"])
+            assert c.get("/api/points", headers=H(admin), params={"object_id": "ST01"}).json()["data"]
             # 普通用户不能签发网关令牌
             disp = login(c, "dispatcher", "disp123")
             assert c.post("/api/gateways/GW-HS01/token", headers=H(disp)).status_code == 403

@@ -145,6 +145,7 @@ export interface Alarm {
 }
 
 export interface Snapshot {
+  source_mode?: 'sim' | 'scada'
   ts: string
   tout: number
   stations: Record<string, StationRT>

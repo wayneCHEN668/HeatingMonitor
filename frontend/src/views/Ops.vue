@@ -24,10 +24,10 @@
               <el-select v-model="f.days" size="small" style="width: 100px">
                 <el-option v-for="d in [1, 3, 7, 14, 30]" :key="d" :value="d" :label="`近 ${d} 天`" />
               </el-select>
-              <el-button v-if="auth.has('ops:write')" size="small" type="primary" @click="createOpen = true">新建工单</el-button>
+              <el-button v-if="auth.has('ops:write')" data-guide="wo-create" size="small" type="primary" @click="createOpen = true">新建工单</el-button>
             </div>
           </div>
-          <el-table :data="wo?.workorders ?? []" size="small" max-height="520" v-loading="!wo" @row-click="openWo">
+          <el-table data-guide="wo-table" :data="wo?.workorders ?? []" size="small" max-height="520" v-loading="!wo" @row-click="openWo">
             <el-table-column prop="workorder_id" label="工单号" width="120" />
             <el-table-column label="对象" min-width="150"><template #default="{ row }">{{ row.building_name ?? row.station_name }}</template></el-table-column>
             <el-table-column prop="type" label="类型" width="90" />
@@ -179,7 +179,7 @@
           <div v-for="c in sug.candidates" :key="c.staff_id" class="cand">
             <div><b>{{ c.name }}</b> <span class="muted">{{ c.team }} · {{ c.skills.join('、') }}</span></div>
             <div class="muted small">{{ c.reasons.join('；') }} · 评分 {{ c.score }}</div>
-            <el-button v-if="auth.has('ops:write') && !['已完成', '已关闭'].includes(cur.status)" size="small" @click="assign(c.staff_id)">派给他</el-button>
+            <el-button v-if="auth.has('ops:write') && !['已完成', '已关闭'].includes(cur.status)" data-guide="wo-assign" size="small" @click="assign(c.staff_id)">派给他</el-button>
           </div>
         </template>
         <div v-if="auth.has('ops:write') && !['已完成', '已关闭'].includes(cur.status)" class="ops">

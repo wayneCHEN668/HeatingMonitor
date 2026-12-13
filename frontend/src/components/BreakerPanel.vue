@@ -7,7 +7,7 @@
       人工操作照常，现场设备保持当前设定。熔断不会自动解除，须由值班调度长复核后解除。
     </div>
     <div class="grid cards">
-      <div v-for="r in rows ?? []" :key="r.network_id" class="panel card" :class="r.state">
+      <div v-for="r in rows ?? []" :key="r.network_id" class="panel card" :class="r.state" data-guide="breaker-card">
         <div class="head">
           <b>{{ r.name }}</b>
           <el-tag :type="r.state === 'tripped' ? 'danger' : 'success'" effect="dark" size="small">
@@ -38,7 +38,7 @@
         <div v-if="auth.has('control:approve')" class="ops">
           <el-input v-model="notes[r.network_id]" size="small"
                     :placeholder="r.state === 'tripped' ? '复核结论（必填），如：已查明原因并处理' : '人工熔断原因，如：管网检修'" />
-          <el-button v-if="r.state === 'tripped'" size="small" type="primary" @click="act(r, 'reset')">复核后解除</el-button>
+          <el-button v-if="r.state === 'tripped'" data-guide="breaker-reset" size="small" type="primary" @click="act(r, 'reset')">复核后解除</el-button>
           <el-button v-else size="small" type="danger" plain @click="act(r, 'trip')">人工熔断</el-button>
         </div>
         <el-collapse v-if="r.events.length" class="events">

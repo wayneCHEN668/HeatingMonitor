@@ -60,14 +60,14 @@
         <div class="panel-title"><span>生成报告 <span class="sub">数字由程序按固定口径计算；正文中每个数字都与登记数据核对，对不上则不生成</span></span></div>
         <el-form inline size="small">
           <el-form-item label="类型">
-            <el-radio-group v-model="f.report_type">
+            <el-radio-group v-model="f.report_type" data-guide="report-type">
               <el-radio-button value="daily">运行日报</el-radio-button>
               <el-radio-button value="weekly">运行周报</el-radio-button>
               <el-radio-button value="energy">节能分析</el-radio-button>
               <el-radio-button v-if="meta?.can_incident" value="incident">事故报告</el-radio-button>
             </el-radio-group>
           </el-form-item>
-          <el-form-item v-if="f.report_type !== 'incident'" label="范围">
+          <el-form-item v-if="f.report_type !== 'incident'" label="范围" data-guide="report-scope">
             <el-select v-model="f.scope_id" filterable style="width: 180px">
               <el-option value="NET" :label="auth.me?.scope.global ? '全网' : '本片区'" />
               <el-option-group label="热源"><el-option v-for="s in sources" :key="s.id" :value="s.id" :label="s.name" /></el-option-group>
@@ -93,7 +93,7 @@
               </el-option-group>
             </el-select>
           </el-form-item>
-          <el-form-item><el-button type="primary" :loading="busy" @click="generate">生成</el-button></el-form-item>
+          <el-form-item><el-button data-guide="report-generate" type="primary" :loading="busy" @click="generate">生成</el-button></el-form-item>
         </el-form>
       </div>
       <div class="panel">

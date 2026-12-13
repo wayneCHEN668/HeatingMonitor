@@ -10,7 +10,7 @@
               <el-form label-width="70px" size="small">
                 <el-form-item label="用户">
                   <div class="row w100">
-                    <el-input v-model="key" placeholder="用户号 / 手机号 / 完整地址" clearable @keyup.enter="lookup(false)" />
+                    <el-input data-guide="sr-customer" v-model="key" placeholder="用户号 / 手机号 / 完整地址" clearable @keyup.enter="lookup(false)" />
                     <el-button @click="lookup(false)">查询</el-button>
                   </div>
                 </el-form-item>
@@ -18,10 +18,10 @@
                   <el-radio-group v-model="channel"><el-radio-button v-for="c in ['热线', '小程序', '微信', '现场']" :key="c" :value="c">{{ c }}</el-radio-button></el-radio-group>
                 </el-form-item>
                 <el-form-item label="用户原话">
-                  <el-input v-model="text" type="textarea" :rows="3" placeholder="原样记录，如：家里暖气不热，屋里只有15度，家里有老人" />
+                  <el-input data-guide="sr-text" v-model="text" type="textarea" :rows="3" placeholder="原样记录，如：家里暖气不热，屋里只有15度，家里有老人" />
                 </el-form-item>
                 <el-form-item v-if="auth.has('service:write')">
-                  <el-button type="primary" :disabled="text.trim().length < 2" @click="register">登记并分类</el-button>
+                  <el-button data-guide="sr-register" type="primary" :disabled="text.trim().length < 2" @click="register">登记并分类</el-button>
                   <el-button :disabled="text.trim().length < 2" @click="preview">仅试分类</el-button>
                 </el-form-item>
               </el-form>

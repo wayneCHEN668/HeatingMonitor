@@ -249,11 +249,13 @@ class Database:
         if not rows:
             return 0
         ins = pg_insert(table) if self.dialect == "postgresql" else sqlite_insert(table)
-        stmt = ins.on_conflict_do_nothing(index_elements=[c.name for c in table.primary_key.columns])
+        pk = list(table.primary_key.columns)
+        # 用 RETURNING 计数：psycopg 3 对 ON CONFLICT DO NOTHING 的 rowcount 返回 -1，不能据此判断是否插入
+        stmt = ins.on_conflict_do_nothing(index_elements=[c.name for c in pk]).returning(*pk)
         n = 0
         with self.lock, self.engine.begin() as conn:
             for r in rows:                            # 逐行执行才能拿到每行是否插入（批次很小：网关上报的批号）
-                n += conn.execute(stmt, r).rowcount or 0
+                n += len(conn.execute(stmt, r).fetchall())
         return n
 
     def rows(self, stmt) -> list[dict]:

@@ -1812,3 +1812,31 @@ def health():
         db_ok = False
     return {"ok": db_ok, "ts": now_local().isoformat(timespec="seconds"), "clients": len(S.clients),
             "db": {"ok": db_ok, "backend": S.db.dialect}, "source": getattr(S, "source_mode", "sim")}
+
+
+# ================================================================ 生产部署：由后端直接托管前端构建产物（frontend/dist）
+def _mount_frontend():
+    """HEATNET_STATIC_DIR（默认 ../frontend/dist）存在 index.html 时，后端同时提供前端页面：
+    /assets/* 静态文件；其余非 /api、/ws 路径回退到 index.html（Vue Router history 模式）。"""
+    from fastapi.responses import FileResponse
+    from fastapi.staticfiles import StaticFiles
+    root = Path(os.environ.get("HEATNET_STATIC_DIR") or Path(__file__).resolve().parents[2] / "frontend" / "dist").resolve()
+    index = root / "index.html"
+    if not index.is_file():
+        log.info("未找到前端构建产物 %s：仅提供 API（开发时用 npm run dev）", root)
+        return
+    if (root / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=root / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def spa(path: str):
+        if path.startswith(("api/", "ws")):
+            raise HTTPException(404, "Not Found")
+        f = (root / path).resolve()
+        if path and f.is_file() and root in f.parents:
+            return FileResponse(f)
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
+    log.info("前端页面由后端托管：%s", root)
+
+
+_mount_frontend()

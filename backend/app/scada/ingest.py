@@ -273,11 +273,14 @@ class IngestService:
     def gateway_status(self) -> list[dict]:
         out = []
         now = time.time()
+        # 仿真模式下引擎没有采集缓存：网关一律离线、点位无新值（不能报错，接入管理页在两种模式下都要能打开）
+        gw_seen = getattr(self.engine, "gw_seen", {})
+        latest = getattr(self.engine, "latest", {})
         for gid, g in sorted(self.gateways.items()):
-            seen = self.engine.gw_seen.get(gid)
+            seen = gw_seen.get(gid)
             pts = [p for p in self.points.values() if p["gateway_id"] == gid]
-            fresh = sum(1 for p in pts if (x := self.engine.latest.get(p["tag"])) and now - x["rx"] < 60)
-            good = sum(1 for p in pts if (x := self.engine.latest.get(p["tag"])) and now - x["rx"] < 60 and x["q"] == "good")
+            fresh = sum(1 for p in pts if (x := latest.get(p["tag"])) and now - x["rx"] < 60)
+            good = sum(1 for p in pts if (x := latest.get(p["tag"])) and now - x["rx"] < 60 and x["q"] == "good")
             st = self.stats.get(gid, {})
             out.append({"gateway_id": gid, "name": g["name"], "sources": g["sources"], "push_url": g.get("push_url"),
                         "online": bool(seen and now - seen < 35), "last_heartbeat": g.get("last_heartbeat"),

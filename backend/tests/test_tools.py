@@ -180,3 +180,18 @@ def test_mcp_new_tools(tc):
     assert v["ok"] and v["data"]["link"].startswith("/viz/")
     assert g["ok"] and g["data"]["link"] == "/guide/approve_command"
     assert rc["ok"] and rc["warnings"]
+
+
+# ---------------------------------------------------------------- 生产部署：后端托管前端
+def test_spa_served_by_backend(tc):
+    from pathlib import Path
+    dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    if not (dist / "index.html").is_file():
+        pytest.skip("前端未构建（npm run build）")
+    r = tc.get("/stations/ST01")                       # 前端路由回退到 index.html
+    assert r.status_code == 200 and "<div id=\"app\"" in r.text
+    asset = next((dist / "assets").glob("*.js")).name
+    assert tc.get(f"/assets/{asset}").status_code == 200
+    r = tc.get("/api/no-such-endpoint")                # API 路径不回退
+    assert r.status_code == 404 and "<html" not in r.text.lower()
+    assert tc.get("/api/health").json()["ok"] is True

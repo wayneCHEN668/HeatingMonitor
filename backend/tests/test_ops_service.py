@@ -143,7 +143,7 @@ def test_persistence(tc):
     r = tc.post("/api/ops/workorders", headers=H(tc.sess["service"]),
                 json={"type": "漏水", "description": "阀门渗水", "priority": "紧急", "customer_id": c["customer_id"]}).json()
     wid = r["data"]["workorder_id"]
-    fresh = OpsService(S.engine, S.control, S.ai, S.kb, S.breaker, MasterData(), data_dir=S.ops.data_dir)
+    fresh = OpsService(S.engine, S.control, S.ai, S.kb, S.breaker, MasterData(db=S.db), db=S.db)
     assert wid in fresh.workorders and fresh.workorders[wid]["priority"] == "紧急"
 
 

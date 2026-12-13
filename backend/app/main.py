@@ -26,6 +26,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from .auth import AGENT_PROFILES, PERMISSIONS, ROLES, AuthError, AuthService, Principal
+from .db import Database, sync_assets
 from .config import CURVE_TOUT, LIMITS, METRICS, SOURCE_BY_ID, SOURCES, STATION_BY_ID, STATIONS
 from .services.ai import AIService
 from .services.analytics import Analytics, name_of
@@ -79,6 +80,7 @@ def fail(status: int, code: str, message: str):
 
 
 class State:
+    db: Database
     store: HistoryStore
     engine: Engine
     control: ControlService
@@ -242,24 +244,27 @@ def warmup():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    S.store = HistoryStore()
-    S.engine = Engine(S.store)
-    S.control = ControlService(S.engine)
+    S.db = Database()
+    sync_assets(S.db)
+    S.store = HistoryStore(db=S.db)
+    log.info("数据库：%s；历史数据 %s", S.db.describe(), S.store.load_info)
+    S.auth = AuthService(db=S.db)
+    S.engine = Engine(S.store, db=S.db)
+    S.control = ControlService(S.engine, db=S.db, secret=S.auth.secret)
     S.analytics = Analytics(S.store)
     S.ai = AIService(S.store, S.engine)
-    S.auth = AuthService()
     S.kb = KnowledgeBase()
-    S.breaker = CircuitBreaker()
+    S.breaker = CircuitBreaker(db=S.db)
     S.control.breaker = S.breaker
     S.breaker.on_trip.append(S.control.on_breaker_trip)
     S.breaker.on_reset.append(lambda net, by: S.control._audit("breaker_reset", by, net, {}, "reset"))
     S.engine.alarm_hooks.append(lambda: [
         (1, "BREAKER", k, SOURCE_BY_ID[k].name, "管网已熔断，自治等级降为 L1：" + "；".join(v["reasons"]))
         for k, v in S.breaker.summary().items() if v["state"] == "tripped"])
-    S.ops = OpsService(S.engine, S.control, S.ai, S.kb, S.breaker, MasterData())
-    S.service = ServiceDesk(S.ops, S.kb, S.engine, S.control)
-    S.viz = VizService(S.store, S.ai, S.analytics)
-    S.reports = ReportService(S.analytics, S.ai, S.engine, S.control, S.breaker, S.ops, S.service, S.kb)
+    S.ops = OpsService(S.engine, S.control, S.ai, S.kb, S.breaker, MasterData(db=S.db), db=S.db)
+    S.service = ServiceDesk(S.ops, S.kb, S.engine, S.control, db=S.db)
+    S.viz = VizService(S.store, S.ai, S.analytics, db=S.db)
+    S.reports = ReportService(S.analytics, S.ai, S.engine, S.control, S.breaker, S.ops, S.service, S.kb, db=S.db)
     S.clients = {}
     task = asyncio.create_task(ticker())
     threading.Thread(target=warmup, daemon=True).start()
@@ -353,6 +358,66 @@ def catalog(p: Principal = Depends(current)):
     return env({"permissions": PERMISSIONS,
                 "roles": {k: {"name": v[0], "permissions": sorted(v[1])} for k, v in ROLES.items()},
                 "agent_profiles": {k: {"name": v[0], "permissions": sorted(v[1])} for k, v in AGENT_PROFILES.items()}})
+
+
+class PasswordBody(BaseModel):
+    old_password: str = ""
+    new_password: str
+
+
+class UserBody(BaseModel):
+    username: str
+    name: str = ""
+    role: str
+    sources: list[str] | None = None
+    password: str
+
+
+class UserPatch(BaseModel):
+    name: str | None = None
+    role: str | None = None
+    sources: list[str] | None = None
+    set_sources: bool = False
+    active: bool | None = None
+
+
+@app.post("/api/auth/password")
+def change_password(body: PasswordBody, p: Principal = Depends(need(human=True))):
+    if not S.auth.check_password(p.username, body.old_password):
+        raise AuthError(400, "BAD_PASSWORD", "原密码不正确")
+    S.auth.set_password(p.username, body.new_password)
+    S.control._audit("password_change", p.label, "-", {"username": p.username}, "ok")
+    return env({"changed": True}, "密码已修改")
+
+
+# ---------------------------------------------------------------- 用户管理（管理员）
+@app.get("/api/users")
+def users_list(p: Principal = Depends(need("user:manage", human=True))):
+    return env(S.auth.list_users(), f"共 {len(S.auth.users)} 个账号")
+
+
+@app.post("/api/users")
+def users_create(body: UserBody, p: Principal = Depends(need("user:manage", human=True))):
+    u = S.auth.create_user(body.username.strip(), body.name, body.role, body.sources, body.password)
+    S.control._audit("user_create", p.label, "-", {"username": u["username"], "role": u["role"], "sources": u["sources"]}, "ok")
+    return env(u, f"已创建账号 {u['username']}（{u['role_name']}）")
+
+
+@app.patch("/api/users/{username}")
+def users_update(username: str, body: UserPatch, p: Principal = Depends(need("user:manage", human=True))):
+    if username == p.username and body.active is False:
+        raise AuthError(400, "SELF_DISABLE", "不能停用自己的账号")
+    u = S.auth.update_user(username, name=body.name, role=body.role,
+                           sources=body.sources if body.set_sources else "__keep__", active=body.active)
+    S.control._audit("user_update", p.label, "-", {"username": username, **body.model_dump(exclude_none=True)}, "ok")
+    return env(u, f"已更新账号 {username}")
+
+
+@app.post("/api/users/{username}/password")
+def users_reset_password(username: str, body: PasswordBody, p: Principal = Depends(need("user:manage", human=True))):
+    S.auth.set_password(username, body.new_password)
+    S.control._audit("password_reset", p.label, "-", {"username": username}, "ok")
+    return env({"reset": True}, f"已重置 {username} 的密码")
 
 
 @app.get("/api/auth/agent-tokens")
@@ -1346,4 +1411,10 @@ def viz_delete(vid: str, p: Principal = Depends(need("monitor:read", human=True)
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "ts": now_local().isoformat(timespec="seconds"), "clients": len(S.clients)}
+    db_ok = True
+    try:
+        S.db.ping()
+    except Exception:  # noqa: BLE001
+        db_ok = False
+    return {"ok": db_ok, "ts": now_local().isoformat(timespec="seconds"), "clients": len(S.clients),
+            "db": {"ok": db_ok, "backend": S.db.dialect}, "source": getattr(S, "source_mode", "sim")}

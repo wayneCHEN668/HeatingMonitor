@@ -14,16 +14,13 @@ import hashlib
 import html
 import json
 import math
-import os
 import re
 import threading
 import uuid
 from collections import Counter
 from datetime import date, datetime, timedelta
-from pathlib import Path
 
 import numpy as np
-import pandas as pd
 
 from ..config import GJ_TO_KGCE, KGCE_TO_KGCO2, SOURCE_BY_ID, SOURCES, STATION_BY_ID, STATIONS, T_BALANCE, T_ROOM_TARGET
 from ..sim.history import ADOPTIONS, TZ, now_local
@@ -131,21 +128,16 @@ def _r(v, n=2):
 
 # ================================================================ 服务
 class ReportService:
-    def __init__(self, analytics, ai, engine, control, breaker, ops, service, kb, data_dir=None):
+    def __init__(self, analytics, ai, engine, control, breaker, ops, service, kb, db=None):
         self.analytics, self.ai, self.engine, self.control = analytics, ai, engine, control
         self.breaker, self.ops, self.service, self.kb = breaker, ops, service, kb
         self.store = analytics.store
-        base = Path(data_dir or os.environ.get("HEATNET_DATA_DIR") or Path(__file__).resolve().parents[2] / "data")
-        self.dir = base / "reports"
+        self.db = db
         self.lock = threading.RLock()
         self.reports: dict[str, dict] = {}
-        if self.dir.exists():
-            for p in self.dir.glob("*.json"):
-                try:
-                    r = json.loads(p.read_text(encoding="utf-8"))
-                    self.reports[r["report_id"]] = r
-                except (ValueError, KeyError):
-                    continue
+        if db is not None:
+            from ..db import reports
+            self.reports = {r["report_id"]: r for r in db.load_docs(reports, order_by="generated_at")}
 
     # ---------- 范围 ----------
     @staticmethod
@@ -290,11 +282,11 @@ class ReportService:
         return {**rep, "reused": False}
 
     def _save(self, rep: dict):
-        self.dir.mkdir(parents=True, exist_ok=True)
-        p = self.dir / f"{rep['report_id']}.json"
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(rep, ensure_ascii=False, default=str), encoding="utf-8")
-        os.replace(tmp, p)
+        if self.db is None:
+            return
+        from ..db import reports
+        self.db.save_doc(reports, rep, type=rep["type"], scope_id=rep["scope_id"], status=rep["status"],
+                         generated_at=rep["generated_at"])
 
     def get(self, rid: str) -> dict:
         r = self.reports.get(rid)

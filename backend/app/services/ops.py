@@ -6,20 +6,18 @@
 """
 from __future__ import annotations
 
-import json
 import math
-import os
 import random
 import re
 import threading
 import uuid
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
-from pathlib import Path
 
 from ..config import SOURCE_BY_ID, SOURCES, STATION_BY_ID, STATIONS
 from ..sim.history import now_local
 from .kb import injection_flags
+from ..db import utcnow
 
 KM_PER_UNIT = 0.02            # 拓扑坐标 1 单位 ≈ 20 m
 TRAVEL_KMH = 30.0
@@ -70,12 +68,43 @@ def _dist_km(a: tuple, b: tuple) -> float:
 
 # ================================================================ 主数据
 class MasterData:
-    """楼栋与住户（演示数据，固定种子生成）。"""
+    """楼栋与住户。数据库台账表（asset_buildings / asset_customers）有数据时从库载入；
+    否则用固定种子生成演示数据并写入库。接入真实系统时由营收客服系统、GIS 同步这两张表。"""
 
-    def __init__(self, seed: int = 2026):
+    def __init__(self, seed: int = 2026, db=None):
         self.buildings: dict[str, dict] = {}
         self.customers: dict[str, dict] = {}
         self.by_phone: dict[str, str] = {}
+        if db is not None:
+            from ..db import asset_buildings, asset_customers
+            if db.count(asset_customers):
+                for b in db.rows(asset_buildings.select()):
+                    self.buildings[b["building_id"]] = {
+                        "building_id": b["building_id"], "station_id": b["station_id"], "name": b["name"],
+                        "floors": b["floors"], "units": b["units"], "households": b["households"],
+                        "xy": (b["x"], b["y"]), "temp_offset": b["temp_offset"]}
+                for r in db.rows(asset_customers.select().order_by(asset_customers.c.customer_id)):
+                    c = r["data"]
+                    self.customers[c["customer_id"]] = c
+                    self.by_phone[c["phone"]] = c["customer_id"]
+                return
+        self._generate(seed)
+        if db is not None:
+            self._save(db)
+
+    def _save(self, db):
+        from ..db import asset_buildings, asset_customers
+        db.upsert(asset_buildings, [{"building_id": b["building_id"], "station_id": b["station_id"], "name": b["name"],
+                                     "floors": b["floors"], "units": b["units"], "households": b["households"],
+                                     "x": b["xy"][0], "y": b["xy"][1], "temp_offset": b["temp_offset"]}
+                                    for b in self.buildings.values()])
+        db.upsert(asset_customers, [{"customer_id": c["customer_id"], "station_id": c["station_id"],
+                                     "building_id": c["building_id"], "name": c["name"], "phone": c["phone"],
+                                     "address": c["address"], "floor": c["floor"], "area_m2": c["area_m2"],
+                                     "account_status": c["account"]["status"], "arrears_yuan": c["account"]["arrears_yuan"],
+                                     "data": c} for c in self.customers.values()])
+
+    def _generate(self, seed: int):
         for st in STATIONS:
             rng = random.Random(f"{seed}-{st.id}")
             community = st.name.removesuffix("站")
@@ -136,38 +165,48 @@ class MasterData:
 
 # ================================================================ 运维服务
 class OpsService:
-    def __init__(self, engine, control, ai, kb, breaker, master: MasterData, data_dir: str | os.PathLike | None = None):
+    def __init__(self, engine, control, ai, kb, breaker, master: MasterData, db=None):
         self.engine, self.control, self.ai, self.kb, self.breaker = engine, control, ai, kb, breaker
         self.md = master
-        self.data_dir = Path(data_dir or os.environ.get("HEATNET_DATA_DIR") or Path(__file__).resolve().parents[2] / "data")
+        self.db = db
         self.lock = threading.RLock()
         self.staff = [{"staff_id": i, "name": n, "team": t, "skills": sorted(sk), "base": b, "on_shift": True}
                       for i, n, t, sk, b in STAFF]
         self.workorders: dict[str, dict] = {}
         self.handoffs: dict[str, dict] = {}
         self.last_patrol: dict[str, str] = {}
-        self._seed_history()
-        self._load()
+        if db is None:
+            self._seed_history()
+            return
+        from ..db import asset_staff, handoffs, workorders
+        db.upsert(asset_staff, [{"staff_id": x["staff_id"], "name": x["name"], "team": x["team"], "skills": x["skills"],
+                                 "base_station": x["base"], "on_shift": x["on_shift"]} for x in self.staff])
+        self.workorders = {w["workorder_id"]: w for w in db.load_docs(workorders, order_by="created_at")}
+        self.handoffs = {h["handoff_id"]: h for h in db.load_docs(handoffs, order_by="created_at")}
+        self.last_patrol = db.get_meta("ops_last_patrol") or {}
+        if not self.workorders:                 # 首次启动：生成演示历史工单并入库
+            self._seed_history()
+            db.set_meta("ops_last_patrol", self.last_patrol)
+            self.persist()
 
     # ---------- 持久化 ----------
-    def _path(self) -> Path:
-        return self.data_dir / "ops_state.json"
-
-    def _load(self):
-        p = self._path()
-        if p.exists():
-            d = json.loads(p.read_text(encoding="utf-8"))
-            for w in d.get("workorders", []):
-                self.workorders[w["workorder_id"]] = w
-            for h in d.get("handoffs", []):
-                self.handoffs[h["handoff_id"]] = h
-
     def persist(self):
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        tmp = self._path().with_suffix(".tmp")
-        tmp.write_text(json.dumps({"workorders": [w for w in self.workorders.values() if not w.get("seed")],
-                                   "handoffs": list(self.handoffs.values())}, ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(tmp, self._path())
+        """写透：把工单与移交写入数据库（记录量小，整体 upsert）。"""
+        if self.db is None:
+            return
+        from ..db import handoffs, workorders
+        rows = [{"workorder_id": w["workorder_id"], "station_id": w["station_id"], "building_id": w["building_id"],
+                 "customer_id": w["customer_id"], "type": w["type"], "priority": w["priority"], "status": w["status"],
+                 "created_at": w["created_at"], "due_at": w["due_at"]} for w in self.workorders.values()]
+        self._upsert_docs(workorders, list(self.workorders.values()), rows)
+        self._upsert_docs(handoffs, list(self.handoffs.values()),
+                          [{"handoff_id": h["handoff_id"], "station_id": h["station_id"], "status": h["status"],
+                            "created_at": h["created_at"]} for h in self.handoffs.values()])
+
+    def _upsert_docs(self, table, recs, cols):
+        from ..db import _jsonable
+        now = utcnow()
+        self.db.upsert(table, [{**c, "data": _jsonable(r), "updated_at": now} for r, c in zip(recs, cols)])
 
     # ---------- 演示历史工单 ----------
     def _seed_history(self):

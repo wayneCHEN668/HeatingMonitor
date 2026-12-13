@@ -124,7 +124,7 @@ def test_workbench_pin_and_persistence(tc):
     assert tc.post(f"/api/viz/{vid}/pin", headers=H(tc.s["dispatcher"]), json={"pinned": True}).json()["data"]["pinned"]
     rows = tc.get("/api/viz", headers=H(tc.s["dispatcher"])).json()["data"]
     assert rows[0]["viz_id"] == vid and rows[0]["pinned"]
-    fresh = VizService(S.store, S.ai, S.analytics)
+    fresh = VizService(S.store, S.ai, S.analytics, db=S.db)
     assert fresh.items[vid]["pinned"]
     assert tc.delete(f"/api/viz/{vid}", headers=H(tc.s["dispatcher"])).status_code == 200
 

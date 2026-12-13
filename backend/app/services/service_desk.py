@@ -8,20 +8,18 @@
 from __future__ import annotations
 
 import hashlib
-import json
-import os
 import re
 import threading
 import unicodedata
 import uuid
 from collections import Counter
 from datetime import datetime, timedelta
-from pathlib import Path
 
 from ..config import SOURCE_BY_ID, STATION_BY_ID
 from ..sim.history import now_local
 from .kb import injection_flags
 from .ops import OpsError, mask_name, mask_phone, _iso
+from ..db import utcnow
 
 CATEGORIES = ["不热", "过热", "漏水", "收费", "报停与开栓", "其他"]
 PRIORITY = ["漏水", "不热", "过热", "报停与开栓", "收费", "其他"]          # 多类时取最靠前者
@@ -143,28 +141,31 @@ NOTICE_KINDS = {
 
 
 class ServiceDesk:
-    def __init__(self, ops, kb, engine, control, data_dir: str | os.PathLike | None = None):
+    def __init__(self, ops, kb, engine, control, db=None):
         self.ops, self.kb, self.engine, self.control = ops, kb, engine, control
         self.md = ops.md
-        self.data_dir = Path(data_dir or os.environ.get("HEATNET_DATA_DIR") or Path(__file__).resolve().parents[2] / "data")
+        self.db = db
         self.lock = threading.RLock()
         self.requests: dict[str, dict] = {}
         self.notices: dict[str, dict] = {}
-        p = self._path()
-        if p.exists():
-            d = json.loads(p.read_text(encoding="utf-8"))
-            self.requests = {r["request_id"]: r for r in d.get("requests", [])}
-            self.notices = {n["notice_id"]: n for n in d.get("notices", [])}
-
-    def _path(self) -> Path:
-        return self.data_dir / "service_state.json"
+        if db is not None:
+            from ..db import notices, service_requests
+            self.requests = {r["request_id"]: r for r in db.load_docs(service_requests, order_by="created_at")}
+            self.notices = {n["notice_id"]: n for n in db.load_docs(notices, order_by="created_at")}
 
     def persist(self):
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        tmp = self._path().with_suffix(".tmp")
-        tmp.write_text(json.dumps({"requests": list(self.requests.values()), "notices": list(self.notices.values())},
-                                  ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(tmp, self._path())
+        """写透：诉求与通知写入数据库。"""
+        if self.db is None:
+            return
+        from ..db import _jsonable, notices, service_requests
+        now = utcnow()
+        self.db.upsert(service_requests, [{"request_id": r["request_id"], "station_id": r["station_id"],
+                                           "customer_id": r["customer_id"], "status": r["status"],
+                                           "created_at": r["created_at"], "data": _jsonable(r), "updated_at": now}
+                                          for r in self.requests.values()])
+        self.db.upsert(notices, [{"notice_id": n["notice_id"], "scope_id": n["scope_id"], "kind": n["kind"],
+                                  "status": n["status"], "created_at": n["created_at"], "data": _jsonable(n),
+                                  "updated_at": now} for n in self.notices.values()])
 
     # ---------- 用户 360 ----------
     def _customer_or_raise(self, key: str) -> dict:

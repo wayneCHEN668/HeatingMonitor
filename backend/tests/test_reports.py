@@ -179,5 +179,5 @@ def test_incident_picks_alarm_occurrence(tc):
 
 def test_persistence(tc):
     rid = gen(tc, "chief", report_type="daily", scope_id="ST02").json()["data"]["report_id"]
-    fresh = ReportService(S.analytics, S.ai, S.engine, S.control, S.breaker, S.ops, S.service, S.kb)
+    fresh = ReportService(S.analytics, S.ai, S.engine, S.control, S.breaker, S.ops, S.service, S.kb, db=S.db)
     assert rid in fresh.reports and ReportService.reverify(fresh.reports[rid])["ok"]

@@ -5,6 +5,7 @@
 - 安全校验在服务端完成（限值/变化率/频次/联锁/仿真验证），不依赖调用方“自觉”；
 - L3/L4 站点在校验 pass 时由安全网关自动签发令牌；
 - 每一步写审计日志。
+草案、指令、审计写入数据库（db 不为 None 时），重启后恢复；审批令牌的签名密钥由平台密钥派生，重启后仍可校验。
 """
 from __future__ import annotations
 
@@ -40,13 +41,47 @@ class ControlError(Exception):
 
 
 class ControlService:
-    def __init__(self, engine: Engine):
+    AUDIT_KEEP = 2000                # 内存中保留的最近审计条数；全部审计在数据库
+
+    def __init__(self, engine: Engine, db=None, secret: bytes | None = None):
         self.engine = engine
+        self.db = db
+        self.secret = hmac.new(secret, b"approval-token", hashlib.sha256).digest() if secret else SECRET
         self.drafts: dict[str, dict] = {}
         self.commands: dict[str, dict] = {}
         self.audit: list[dict] = []
         self.used_tokens: set[str] = set()
         self.breaker = None          # CircuitBreaker，由 main 注入；熔断时有效自治等级降为 L1
+        self.actuator = None         # 下发执行器：仿真模式直接作用于仿真器；SCADA 模式经采集网关（由 main 注入）
+        if db is not None:
+            from ..db import audit_log, commands, drafts
+            self.drafts = {d["draft_id"]: d for d in db.load_docs(drafts, order_by="created_at")}
+            self.commands = {c["command_id"]: c for c in db.load_docs(commands, order_by="executed_at")}
+            self.audit = db.rows(audit_log.select().order_by(audit_log.c.ts.desc()).limit(self.AUDIT_KEEP))
+            for a in self.audit:
+                a["detail"] = a.get("detail") or {}
+
+    # ---------------- 持久化 ----------------
+    def _save_draft(self, d: dict):
+        if self.db is not None:
+            from ..db import drafts
+            self.db.save_doc(drafts, d, station_id=d["station_id"], status=d["status"], created_at=d["created_at"])
+
+    def _save_cmd(self, c: dict):
+        if self.db is not None:
+            from ..db import commands
+            self.db.save_doc(commands, c, station_id=c["station_id"], status=c["status"], executed_at=c["executed_at"])
+
+    def _sync(self, detail: dict):
+        """审计涉及的草案/指令随审计一起落库（每次状态变化都伴随一条审计）。"""
+        ids = [detail.get("draft_id")] + list(detail.get("revoked_tokens", [])) + list(detail.get("cancelled_requests", []))
+        cid = detail.get("command_id")
+        if cid in self.commands:
+            self._save_cmd(self.commands[cid])
+            ids.append(self.commands[cid].get("draft_id"))
+        for did in dict.fromkeys(i for i in ids if i):
+            if did in self.drafts:
+                self._save_draft(self.drafts[did])
 
     # ---------------- 熔断联动 ----------------
     def effective_autonomy(self, station_id: str) -> str:
@@ -81,10 +116,14 @@ class ControlService:
                     "ok" if ok else "error")
 
     def _audit(self, action: str, user: str, target: str, detail: dict, result: str):
-        self.audit.insert(0, {"id": uuid.uuid4().hex[:10], "ts": now_local().isoformat(timespec="seconds"),
-                              "action": action, "user": user, "target": target, "detail": detail,
-                              "result": result})
-        del self.audit[2000:]
+        row = {"id": uuid.uuid4().hex[:16], "ts": now_local().isoformat(timespec="seconds"),
+               "action": action, "user": user, "target": target, "detail": detail, "result": result}
+        self.audit.insert(0, row)
+        del self.audit[self.AUDIT_KEEP:]
+        if self.db is not None:
+            from ..db import _jsonable, audit_log
+            self.db.upsert(audit_log, {**row, "detail": _jsonable(detail), "result": str(result)[:64]})
+            self._sync(detail)
 
     # ---------------- 策略 ----------------
     def policy(self, station_id: str) -> dict:
@@ -261,7 +300,7 @@ class ControlService:
     def _sign(self, d: dict, approver: str, comment: str):
         exp = int(time.time()) + TOKEN_TTL
         msg = f"{d['draft_id']}|{exp}".encode()
-        sig = hmac.new(SECRET, msg, hashlib.sha256).hexdigest()[:24]
+        sig = hmac.new(self.secret, msg, hashlib.sha256).hexdigest()[:24]
         token = f"{d['draft_id']}.{exp}.{sig}"
         d["approval"] = {"approver": approver, "comment": comment, "token": token,
                          "expires_at": (now_local() + timedelta(seconds=TOKEN_TTL)).isoformat(timespec="seconds"),
@@ -282,6 +321,7 @@ class ControlService:
         self._sign(d, approver, comment or "人工确认")
         if d.get("approval_request"):
             d["approval_request"]["resolved"] = "approved"
+            self._save_draft(d)
         return d
 
     def request_approval(self, draft_id: str, user: str, reason: str = "", timeout_s: int = 900) -> dict:
@@ -355,7 +395,7 @@ class ControlService:
             return False, "令牌与草案不匹配"
         if int(exp) < time.time():
             return False, "令牌已过期"
-        good = hmac.new(SECRET, f"{did}|{exp}".encode(), hashlib.sha256).hexdigest()[:24]
+        good = hmac.new(self.secret, f"{did}|{exp}".encode(), hashlib.sha256).hexdigest()[:24]
         if not hmac.compare_digest(good, sig):
             return False, "令牌签名无效"
         if token in self.used_tokens:
@@ -369,6 +409,8 @@ class ControlService:
             self._audit("execute", user, d["station_id"], {"draft_id": draft_id}, "rejected: revoked")
             raise ControlError("TOKEN_REVOKED", d.get("revoked_reason", "令牌已作废"))
         ok, why = self._verify(token or "", draft_id)
+        if ok and d["status"] != "approved":       # 令牌一次性：已执行/已驳回的草案即使令牌未过期也不能再下发（重启后同样生效）
+            ok, why = False, f"草案状态为 {d['status']}，令牌不可用"
         if not ok:
             self._audit("execute", user, d["station_id"], {"draft_id": draft_id}, f"rejected: {why}")
             raise ControlError("TOKEN_INVALID", f"令牌无效：{why}，未下发")

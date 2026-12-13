@@ -26,6 +26,7 @@ from typing import Callable
 
 from ..config import SOURCES, STATION_BY_ID
 from ..sim.history import TZ
+from ..db import utcnow
 
 
 def _env(name: str, default: float) -> float:
@@ -64,13 +65,31 @@ class NetState:
 
 
 class CircuitBreaker:
-    def __init__(self, config: BreakerConfig | None = None, clock: Callable[[], float] = time.time):
+    def __init__(self, config: BreakerConfig | None = None, clock: Callable[[], float] = time.time, db=None):
         self.cfg = config or BreakerConfig()
         self.clock = clock
+        self.db = db
         self.lock = threading.RLock()
         self.nets: dict[str, NetState] = {s.id: NetState(s.id) for s in SOURCES}
         self.on_trip: list[Callable[[str, list[str]], None]] = []
         self.on_reset: list[Callable[[str, str], None]] = []
+        if db is not None:                        # 熔断状态与事件持久化：重启后熔断的管网仍保持熔断，须人工复核解除
+            from ..db import breaker_state
+            for r in db.rows(breaker_state.select()):
+                n = self.nets.get(r["network_id"])
+                if n is None:
+                    continue
+                d = r["data"]
+                n.state, n.tripped_at, n.reasons = d["state"], d.get("tripped_at"), d.get("reasons", [])
+                n.manual, n.trip_count, n.events = d.get("manual", False), d.get("trip_count", 0), d.get("events", [])
+
+    def _persist(self, n: NetState):
+        if self.db is None:
+            return
+        from ..db import breaker_state
+        self.db.upsert(breaker_state, {"network_id": n.network_id, "updated_at": utcnow(), "data": {
+            "state": n.state, "tripped_at": n.tripped_at, "reasons": n.reasons, "manual": n.manual,
+            "trip_count": n.trip_count, "events": n.events[:200]}})
 
     # ---------- 映射 ----------
     @staticmethod
@@ -151,6 +170,7 @@ class CircuitBreaker:
         n.state, n.tripped_at, n.reasons, n.manual = "tripped", self.clock(), reasons, manual
         n.trip_count += 1
         n.events.insert(0, {"ts": _iso(n.tripped_at), "action": "trip", "by": by, "reasons": reasons, "manual": manual})
+        self._persist(n)
         for cb in self.on_trip:
             cb(n.network_id, reasons)
 
@@ -179,6 +199,7 @@ class CircuitBreaker:
             n.state, n.reasons, n.manual, n.tripped_at = "normal", [], False, None
             n.rollbacks.clear()                     # 复核前的回滚不再计入，避免立刻再次熔断
             n.events.insert(0, {"ts": _iso(now), "action": "reset", "by": by, "comment": comment})
+            self._persist(n)
             for cb in self.on_reset:
                 cb(network_id, by)
             return self.state(network_id)

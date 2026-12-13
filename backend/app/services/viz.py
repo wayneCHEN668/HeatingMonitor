@@ -10,13 +10,10 @@
 """
 from __future__ import annotations
 
-import json
-import os
 import re
 import threading
 import uuid
 from datetime import datetime, timedelta
-from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from ..config import METRICS, SOURCE_BY_ID, STATION_BY_ID, STATIONS
@@ -82,23 +79,25 @@ class Viewer:
 
 
 class VizService:
-    def __init__(self, store, ai, analytics, data_dir=None):
+    def __init__(self, store, ai, analytics, db=None):
         self.store, self.ai, self.analytics = store, ai, analytics
-        base = Path(data_dir or os.environ.get("HEATNET_DATA_DIR") or Path(__file__).resolve().parents[2] / "data")
-        self.path = base / "viz.json"
+        self.db = db
         self.lock = threading.RLock()
         self.items: dict[str, dict] = {}
-        if self.path.exists():
-            try:
-                self.items = {v["viz_id"]: v for v in json.loads(self.path.read_text(encoding="utf-8"))}
-            except (ValueError, KeyError):
-                self.items = {}
+        if db is not None:
+            from ..db import viz
+            self.items = {v["viz_id"]: v for v in db.load_docs(viz, order_by="created_at")}
 
-    def _persist(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(list(self.items.values()), ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, self.path)
+    def _save(self, rec: dict):
+        if self.db is not None:
+            from ..db import viz
+            self.db.save_doc(viz, rec, owner=rec["owner"], mode=rec["mode"], pinned=bool(rec["pinned"]),
+                             created_at=rec["created_at"])
+
+    def _drop(self, vid: str):
+        if self.db is not None:
+            from ..db import viz
+            self.db.delete_doc(viz, vid)
 
     # ================================================================ 数据集
     def resolve(self, ref: str, v: Viewer) -> dict:
@@ -277,7 +276,8 @@ class VizService:
                           key=lambda x: x["created_at"], reverse=True)
             for old in mine[KEEP_UNPINNED:]:
                 self.items.pop(old["viz_id"], None)
-            self._persist()
+                self._drop(old["viz_id"])
+            self._save(rec)
         return rec
 
     def get(self, vid: str, owner: str) -> dict:
@@ -294,14 +294,14 @@ class VizService:
         with self.lock:
             r = self.get(vid, owner)
             r["pinned"] = bool(pinned)
-            self._persist()
+            self._save(r)
             return r
 
     def delete(self, vid: str, owner: str):
         with self.lock:
             self.get(vid, owner)
             self.items.pop(vid)
-            self._persist()
+            self._drop(vid)
 
     def render(self, rec: dict, v: Viewer) -> dict:
         """用查看者身份取最新数据，组装前端渲染指令。图表各序列按 x 标签对齐。"""

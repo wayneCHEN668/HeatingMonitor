@@ -1,6 +1,13 @@
-"""逐时历史数据生成（上一采暖季 + 本采暖季至今），供统计分析与 AI 训练使用。
+"""逐时历史库：统计分析、AI 训练、报告都基于它。
 
-真实系统中这里是时序库（TDengine / InfluxDB / TimescaleDB）的查询层。
+数据保存在数据库的逐时宽表（ts_station_hourly / ts_source_hourly，见 app/db.py），启动时载入内存供 pandas 计算：
+  · 首次启动、库中没有历史时，用机理仿真生成“上一采暖季 + 本采暖季至今”并写入库（演示数据）；
+    接入真实系统时改为通过 /api/ingest/history 导入 SCADA 历史库；
+  · 之后每次启动从库中载入；仿真模式下把停机期间的空档按仿真补齐，SCADA 模式下空档保持为空（由网关补传）；
+  · 运行中每到整点，实时引擎把上一小时的积分值写入库（append_hour）。
+不传 db 时退化为纯内存（网关模拟器、单元测试用）。
+
+演示场景（异常开始时间、曲线优化采纳时间）锚定在首次生成历史的时刻（history_anchor），重启后保持一致。
 """
 from __future__ import annotations
 
@@ -164,38 +171,91 @@ def gen_source(src: SourceCfg, idx: pd.DatetimeIndex, tout: np.ndarray, ts1: np.
 
 
 class HistoryStore:
-    """内存时序库。stations/sources: {id: DataFrame(逐时)}。"""
+    """逐时时序库。stations/sources: {id: DataFrame(逐时)}，与数据库宽表同步。"""
 
-    def __init__(self, seed: int = 42):
+    def __init__(self, seed: int = 42, db=None, simulate_gaps: bool = True):
         self.models: dict[str, StationModel] = {c.id: build_station_model(c) for c in STATIONS}
         self.stations: dict[str, pd.DataFrame] = {}
         self.sources: dict[str, pd.DataFrame] = {}
-        self.generate(seed)
+        self.db = db
+        self.seed = seed
+        self.anchor: datetime = now_local()
+        self.load_info: dict = {}
+        if db is None:
+            self._set(self._generate(self._seed_ranges(self.anchor), seed, self.anchor))
+            self.load_info = {"source": "memory", "seeded": True}
+            return
+        from ..db import ts_source_hourly, ts_station_hourly
+        if db.count(ts_station_hourly) == 0:
+            parts = self._generate(self._seed_ranges(self.anchor), seed, self.anchor)
+            for k, df in parts[0].items():
+                db.write_frame(ts_station_hourly, "station_id", k, df)
+            for k, df in parts[1].items():
+                db.write_frame(ts_source_hourly, "source_id", k, df)
+            db.set_meta("history_anchor", self.anchor.isoformat(timespec="seconds"))
+            self._set(parts)
+            self.load_info = {"source": db.describe(), "seeded": True, "rows": sum(len(d) for d in parts[0].values())}
+            return
+        a = db.get_meta("history_anchor")
+        self.anchor = datetime.fromisoformat(a) if a else now_local()
+        self.stations = {c.id: db.read_frame(ts_station_hourly, "station_id", c.id) for c in STATIONS}
+        self.sources = {s.id: db.read_frame(ts_source_hourly, "source_id", s.id) for s in SOURCES}
+        self.load_info = {"source": db.describe(), "seeded": False,
+                          "rows": sum(len(d) for d in self.stations.values())}
+        if simulate_gaps:
+            self.load_info["gap_filled_hours"] = self._fill_gap()
 
-    def generate(self, seed: int):
-        now = now_local()
+    # ---------- 生成 ----------
+    @staticmethod
+    def _seed_ranges(now: datetime) -> dict[str, pd.DatetimeIndex]:
         end_this = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
-        ranges = {
-            "last": pd.date_range(SEASON_LAST[0], SEASON_LAST[1], freq="h"),
-            "this": pd.date_range(min(SEASON_THIS[0], end_this - timedelta(days=14)), end_this, freq="h"),
-        }
+        return {"last": pd.date_range(SEASON_LAST[0], SEASON_LAST[1], freq="h"),
+                "this": pd.date_range(min(SEASON_THIS[0], end_this - timedelta(days=14)), end_this, freq="h")}
+
+    def _generate(self, ranges: dict[str, pd.DatetimeIndex], seed: int, anchor: datetime):
         parts_st: dict[str, list] = {c.id: [] for c in STATIONS}
         parts_src: dict[str, list] = {s.id: [] for s in SOURCES}
         for season, idx in ranges.items():
-            rng = np.random.default_rng(seed + (0 if season == "last" else 1))
+            if len(idx) == 0:
+                continue
+            rng = np.random.default_rng(seed + (0 if season == "last" else 1) + int(idx[0].timestamp()) % 9973 * (season == "gap"))
             tout = outdoor_temp(to_epoch(idx))
+            label = "this" if season == "gap" else season
             for src in SOURCES:
                 ts1 = interp_curve(tout, src.curve) + rng.normal(0, 0.4, len(idx))
                 dfs = []
                 for cfg in STATIONS:
                     if cfg.source_id != src.id:
                         continue
-                    d = gen_station(self.models[cfg.id], idx, tout, ts1, season, now, rng)
+                    d = gen_station(self.models[cfg.id], idx, tout, ts1, label, anchor, rng)
                     parts_st[cfg.id].append(d)
                     dfs.append(d)
-                parts_src[src.id].append(gen_source(src, idx, tout, ts1, dfs, season, rng))
-        self.stations = {k: pd.concat(v) for k, v in parts_st.items()}
-        self.sources = {k: pd.concat(v) for k, v in parts_src.items()}
+                parts_src[src.id].append(gen_source(src, idx, tout, ts1, dfs, label, rng))
+        return ({k: pd.concat(v) for k, v in parts_st.items() if v}, {k: pd.concat(v) for k, v in parts_src.items() if v})
+
+    def _set(self, parts):
+        self.stations, self.sources = parts
+
+    def _fill_gap(self) -> int:
+        """仿真模式：把上次停机到现在的空档按仿真补齐并写库。"""
+        last = max(df.index.max() for df in self.stations.values())
+        end = now_local().replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
+        if last >= end:
+            return 0
+        idx = pd.date_range(last + timedelta(hours=1), end, freq="h")
+        st, src = self._generate({"gap": idx}, self.seed, self.anchor)
+        from ..db import ts_source_hourly, ts_station_hourly
+        for k, df in st.items():
+            self.stations[k] = pd.concat([self.stations[k], df.reindex(columns=self.stations[k].columns)])
+            self.db.write_frame(ts_station_hourly, "station_id", k, df)
+        for k, df in src.items():
+            self.sources[k] = pd.concat([self.sources[k], df.reindex(columns=self.sources[k].columns)])
+            self.db.write_frame(ts_source_hourly, "source_id", k, df)
+        return len(idx)
+
+    def adoption_switch(self, station_id: str) -> datetime | None:
+        """演示场景中该站采纳优化曲线的时刻（相对历史锚点）。"""
+        return self.anchor - timedelta(days=ADOPTIONS[station_id]) if station_id in ADOPTIONS else None
 
     # ---------- 查询 ----------
     def frame(self, object_id: str, sources: frozenset[str] | None = None) -> pd.DataFrame:
@@ -224,12 +284,17 @@ class HistoryStore:
         return base
 
     def append_hour(self, object_id: str, ts: datetime, row: dict):
-        store = self.stations if object_id in self.stations else self.sources
+        is_st = object_id in self.stations
+        store = self.stations if is_st else self.sources
         df = store[object_id]
         if ts in df.index:
             return
-        new = pd.DataFrame([row], index=pd.DatetimeIndex([ts], name="ts"))
-        store[object_id] = pd.concat([df, new.reindex(columns=df.columns)])
+        new = pd.DataFrame([row], index=pd.DatetimeIndex([ts], name="ts")).reindex(columns=df.columns)
+        store[object_id] = pd.concat([df, new])
+        if self.db is not None:
+            from ..db import ts_source_hourly, ts_station_hourly
+            self.db.write_frame(ts_station_hourly if is_st else ts_source_hourly,
+                                "station_id" if is_st else "source_id", object_id, new)
 
     @staticmethod
     def hdd(tout: pd.Series) -> float:

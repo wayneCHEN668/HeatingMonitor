@@ -358,9 +358,9 @@ class AIService:
     def control_effect(self, sid: str, switch: datetime | None = None, window_days: int = 4) -> dict:
         now = now_local()
         if switch is None:
-            if sid not in ADOPTIONS:
+            switch = self.store.adoption_switch(sid)
+            if switch is None:
                 raise ValueError("该站无曲线调整记录，可传入 switch 时间")
-            switch = now - timedelta(days=ADOPTIONS[sid])
         pre = (switch - timedelta(days=window_days), switch)
         post = (switch, min(switch + timedelta(days=window_days), now))
         post_hours = (post[1] - post[0]).total_seconds() / 3600

@@ -49,8 +49,11 @@ class StationState:
 
 
 class Engine:
-    def __init__(self, store: HistoryStore):
+    ALARM_LOG_KEEP = 300
+
+    def __init__(self, store: HistoryStore, db=None):
         self.store = store
+        self.db = db
         self.started = time.time()
         self.t = time.time()
         self.hour = now_local().replace(minute=0, second=0, microsecond=0)
@@ -67,9 +70,44 @@ class Engine:
         self.alarms: dict[str, dict] = {}
         self.alarm_log: list[dict] = []
         self.snapshot: dict = {}
-        # 外部报警来源（如熔断）：返回 [(级别, 代码, 对象 ID, 对象名, 内容)]
+        # 外部报警来源（如熔断、网关上报的设备事件）：返回 [(级别, 代码, 对象 ID, 对象名, 内容)]
         self.alarm_hooks: list = []
+        self._load_alarm_log()
         self.tick(0.0)
+
+    # ------------------------------------------------------------------ 报警记录持久化
+    def _load_alarm_log(self):
+        if self.db is None:
+            return
+        from sqlalchemy import update
+        from ..db import alarm_log
+        now = now_local().isoformat(timespec="seconds")
+        # 上次运行时未恢复的报警：本次启动后会重新判定，旧记录以启动时刻结束，避免重复
+        self.db.execute(update(alarm_log).where(alarm_log.c.active.is_(True)).values(active=False, cleared_ts=now))
+        rows = self.db.rows(alarm_log.select().order_by(alarm_log.c.log_id.desc()).limit(self.ALARM_LOG_KEEP))
+        for r in rows:
+            a = dict(r["data"] or {})
+            a.update({"log_id": r["log_id"], "active": False, "cleared_ts": r["cleared_ts"] or now})
+            self.alarm_log.append(a)
+
+    def _log_insert(self, a: dict):
+        if self.db is None:
+            return
+        from sqlalchemy import insert
+        from ..db import _jsonable, alarm_log
+        res = self.db.execute(insert(alarm_log).values(
+            alarm_id=a["id"], object_id=a["object_id"], level=a["level"], code=a["code"], message=a["message"],
+            first_ts=a["first_ts"], cleared_ts=None, active=True, data=_jsonable(a)))
+        a["log_id"] = res.inserted_primary_key[0]
+
+    def _log_update(self, a: dict):
+        if self.db is None or not a.get("log_id"):
+            return
+        from sqlalchemy import update
+        from ..db import _jsonable, alarm_log
+        self.db.execute(update(alarm_log).where(alarm_log.c.log_id == a["log_id"]).values(
+            active=bool(a.get("active")), cleared_ts=a.get("cleared_ts"), level=a["level"], message=a["message"],
+            data=_jsonable(a)))
 
     # ------------------------------------------------------------------
     def _ts2_target(self, s: StationState, tout: float):
@@ -355,8 +393,10 @@ class Engine:
             a = {"id": key, "object_id": obj_id, "object_name": obj_name, "level": level, "code": code,
                  "message": msg, "value": value, "first_ts": now, "last_ts": now, "acked": False, "active": True}
             self.alarms[key] = a
-            self.alarm_log.insert(0, dict(a))
-            del self.alarm_log[300:]
+            log = dict(a)
+            self._log_insert(log)
+            self.alarm_log.insert(0, log)
+            del self.alarm_log[self.ALARM_LOG_KEEP:]
         a.update({"last_ts": now, "value": value, "message": msg, "level": level})
 
     def _eval_alarms(self):
@@ -409,6 +449,7 @@ class Engine:
                 for log in self.alarm_log:
                     if log["id"] == key and log.get("active"):
                         log.update({"active": False, "cleared_ts": self.snapshot["ts"]})
+                        self._log_update(log)
                         break
 
     def active_alarms(self):

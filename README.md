@@ -4,7 +4,11 @@
 
 智能体部分按《智慧供热平台 · 智能体工具清单设计 v1》实现，以下简称“设计文档”。
 
-> **当前状态：可运行的演示系统。** 仓库内置基于传热机理的热网仿真器，代替 SCADA 采集层，生成 3 个热源、13 个热力站的实时与历史数据。楼栋、住户、维修人员也是固定种子生成的虚构数据。接入真实系统的方法见 [docs/SCADA对接指南.md](docs/SCADA对接指南.md)。
+> **当前状态：完整可运行的系统，数据为仿真。** 运行状态与历史数据持久化在数据库中（默认 SQLite，零配置；生产用 PostgreSQL）。数据来源有两种模式：
+> - **仿真模式**（默认，`HEATNET_SOURCE=sim`）：内置基于传热机理的热网仿真器生成 3 个热源、13 个热力站的实时与历史数据；
+> - **SCADA 接入模式**（`HEATNET_SOURCE=scada`）：平台只接收现场采集网关按 [对接指南](docs/SCADA对接指南.md) 上报的数据，调控指令经 Ed25519 签名下发给网关并回读确认。仓库自带网关模拟器（`python -m gateway_sim`），没有现场设备也能完整演示这条链路。
+>
+> 楼栋、住户、维修人员是固定种子生成的虚构数据。设计文档 48 个工具已实现 47 个（未实现 `optimize_power_heat`，缺热电联产机组特性数据）。
 
 ## 目录
 
@@ -13,8 +17,9 @@
 - [功能清单](#功能清单)：[已完成](#已完成的功能)、[未完成](#未完成的功能)
 - [运行项目](#运行项目)
 - [配置项](#配置项)
+- [数据库与持久化](#数据库与持久化)
 - [与真实数据采集系统（SCADA）对接](#与真实数据采集系统scada对接)
-- 技术细节：[调控指令安全链路](#调控指令安全链路) · [算法说明](#算法说明数据分析口径) · [身份认证、权限与数据范围](#身份认证权限与数据范围) · [知识库](#知识库) · [运维与客服](#运维与客服) · [报告生成](#报告生成) · [可视化](#可视化viz_render) · [MCP 智能体工具服务](#mcp-智能体工具服务) · [目录结构](#目录结构)
+- 技术细节：[调控指令安全链路](#调控指令安全链路) · [算法说明](#算法说明数据分析口径) · [诊断、预测与优化](#诊断预测与优化数据分析口径) · [身份认证、权限与数据范围](#身份认证权限与数据范围) · [知识库](#知识库) · [运维与客服](#运维与客服) · [报告生成](#报告生成) · [可视化](#可视化viz_render) · [MCP 智能体工具服务](#mcp-智能体工具服务) · [目录结构](#目录结构)
 
 ## 系统架构
 
@@ -25,23 +30,27 @@
 └───────────────┬────────────────────────────────────────┬───────────────────┘
                 │ HTTPS / WebSocket                      │ MCP（stdio / HTTP）
 ┌───────────────▼──────────────────┐   ┌─────────────────▼──────────────────┐
-│ 前端 frontend/                    │   │ MCP 服务 backend/mcp_server/        │
-│ Vue 3 + Element Plus + ECharts    │   │ 32 个工具，委托令牌决定可用工具        │
-│ 总览、工艺图、调控、分析、AI、运维、    │   │ 只是 REST API 的薄客户端              │
-│ 客服、报告、知识库、工作台             │   └─────────────────┬──────────────────┘
+│ 前端 frontend/（构建后由后端托管）     │   │ MCP 服务 backend/mcp_server/        │
+│ Vue 3 + Element Plus + ECharts    │   │ 48 个工具，委托令牌决定可用工具        │
+│ 总览、工艺图、调控、分析、诊断与仿真、  │   │ 只是 REST API 的薄客户端              │
+│ AI、运维、客服、报告、接入管理、用户     │   └─────────────────┬──────────────────┘
 └───────────────┬──────────────────┘                     │ REST
                 │ REST /api/* · WebSocket /ws/realtime   │
 ┌───────────────▼────────────────────────────────────────▼───────────────────┐
 │ 后端 backend/app/（FastAPI）                                                 │
 │  认证与权限 auth · 调控链路 control（草拟→校验→审批令牌→下发→跟踪/回滚）· 熔断 breaker │
-│  统计 analytics · AI（预测/异常/曲线优化/DiD）· 知识库 kb · 运维 ops · 客服 service_desk │
-│  报告 reports · 可视化 viz · 审计                                               │
+│  统计 analytics · AI（预测/异常/曲线优化/DiD）· 诊断 diagnose · 仿真优化 simopt     │
+│  知识库 kb · 运维 ops · 客服 service_desk · 报告 reports · 可视化 viz · 审计       │
 ├────────────────────────────────────────────────────────────────────────────┤
 │ 数据层                                                                       │
-│  实时引擎 sim/realtime（2 秒一拍，报警判定）  历史库 sim/history（逐时，两个采暖季）     │
-│  文件持久化 data/（知识库、工单、诉求、报告、可视化）                                  │
+│  实时引擎：仿真 sim/realtime 或 SCADA scada/engine（2 秒一拍，报警判定）           │
+│  数据库 db.py（SQLite / PostgreSQL，28 张表）：台账、点表、逐时历史、原始采样、        │
+│  用户/令牌、草案/指令/审计、报警、熔断、工单、诉求、报告、可视化                       │
 └───────────────┬────────────────────────────────────────────────────────────┘
-                │ 演示：内置仿真器        生产：SCADA / 采集网关（见对接指南）
+                │ 仿真模式：内置仿真器    SCADA 模式：/api/ingest/*（上报）+ 签名指令（下发）
+┌───────────────▼────────────────────────────────────────────────────────────┐
+│ 采集网关（现场由 SCADA 厂商提供；演示用 backend/gateway_sim 模拟器）               │
+└───────────────┬────────────────────────────────────────────────────────────┘
 ┌───────────────▼────────────────────────────────────────────────────────────┐
 │ 热源（热电联产首站 / 燃气锅炉房 / 热泵能源站） · 热力站 PLC · 楼栋室温采集器            │
 └────────────────────────────────────────────────────────────────────────────┘
@@ -58,15 +67,16 @@
 | 层 | 技术 | 说明 |
 |---|---|---|
 | 后端框架 | Python 3.11+、FastAPI、Uvicorn（含 WebSocket）、Pydantic 2 | REST + WebSocket；`uvicorn[standard]` 提供 WebSocket 支持 |
-| 数据计算 | numpy、pandas | 逐时历史库、统计口径、度日数修正 |
+| 数据计算 | numpy、pandas、scipy | 逐时历史库、统计口径、度日数修正；scipy 用于 Welch t 检验、Spearman 相关、Theil–Sen 斜率、brentq 求根、线性规划（HiGHS） |
 | 机器学习 | scikit-learn | 负荷预测（梯度提升 + 时序交叉验证残差分位数）、异常检测、灰箱曲线回归 |
 | 机理模型 | 自研（`app/sim/physics.py`） | ε-NTU 换热器、等百分比调节阀、热力站闭式稳态解，用于仿真和下发前的仿真验证 |
 | 知识检索 | BM25（中文单字+双字切分）+ fastembed（BAAI/bge-small-zh-v1.5，ONNX）+ RRF 融合 | 向量模型不可用时自动退回关键词检索 |
 | 智能体接口 | MCP Python SDK（`mcp>=2.3,<3`） | stdio 或 streamable-http；结构化输出 |
 | 安全 | HMAC-SHA256 令牌（带 jti 可撤销）、PBKDF2 密码、登录锁定 | 调控审批令牌一次性、10 分钟有效、与草案绑定 |
 | 前端 | Vue 3.5、TypeScript 5.8、Vite 6、Element Plus 2.9、ECharts 5.6、Pinia | 深色调度大屏风格；工艺图为手绘 SVG，实时绑定 |
-| 测试 | pytest、FastAPI TestClient、进程内 MCP 客户端、vue-tsc | 后端 94 项测试，端到端覆盖 MCP → 后端 |
-| 持久化（演示） | JSON 文件（`HEATNET_DATA_DIR`）+ 内存 | 生产需替换为时序库与关系库，见对接指南 |
+| 数据库 | SQLAlchemy 2（Core）、SQLite（默认）/ PostgreSQL（psycopg 3） | 同一套表结构；JSON 字段在 PostgreSQL 上为 JSONB；upsert 按方言实现 |
+| 网关对接 | Ed25519 指令签名（cryptography）、httpx | 指令签名下发、回读确认、推送/拉取两种方式 |
+| 测试 | pytest、FastAPI TestClient、进程内 MCP 客户端、vue-tsc、Playwright | 后端 117 项（SQLite、PostgreSQL 各跑一遍），浏览器端到端 26 项（仿真、SCADA 两种模式） |
 
 ## 功能清单
 
@@ -81,6 +91,7 @@
 | 热力站监控 | `/stations`、`/stations/:id` | 多站同页（卡片/表格）；一次侧调节阀—板换—二次循环泵—补水—楼栋全流程工艺图；**远程控制**：气候补偿曲线（拖拽编辑、载入 AI 推荐）、阀门开度、控制模式与定供温、循环泵频率 |
 | 调控与审计 | `/commands` | 五步调控链路（草拟→安全校验→审批签发令牌→下发→效果跟踪/回滚）；待审批；指令记录与回滚；审计日志（含智能体工具调用）；**按管网熔断**（回滚过多或数据缺失时降为 L1） |
 | 报警中心 | `/alarms` | 活动报警确认、报警历史、知识库处置建议、沉淀为案例 |
+| 接入管理 | `/integration` | 采集网关在线状态/心跳/完整率、签发网关令牌（只显示一次）、推送/拉取下发方式；标准点表（现场地址、系数、量程、最新值、原始采样曲线）；网关指令与回读回执；**点位映射助手**（粘贴现场点表 → 自动匹配建议 → 人工确认写入）；**数据质量体检** |
 
 **分析、AI 与生成**
 
@@ -88,6 +99,7 @@
 |---|---|---|
 | 统计分析 | `/analytics` | 日运行分析（环比/同比、逐时曲线、结论、报表、CSV 导出）；节能分析（度日数修正单耗、同比节能量、标煤/CO₂、过热挖潜、热源单位成本）；多维统计（指标×对象×时间粒度透视、热力图） |
 | AI 运行分析 | `/ai` | 综合诊断与运行评分、负荷预测（P10/P50/P90，附回测与区间覆盖率）、多变量异常检测、一站一策气候补偿曲线优化（可一键生成调控草案）、调控效果评估（双重差分） |
+| 诊断与仿真 | `/advanced` | 水力失调、设备健康、根因分析、室温达标、对比分析（多对象 / 两期 Welch t 检验）、投诉预测、情景推演、管网水力仿真、多热源调度优化、通用指标查询（可一键生成可视化） |
 | 报告中心 | `/reports` | 运行日报、周报、节能分析报告（热量变化分解为天气因素与运行因素）、事故报告（审计时间线，须人工审核）；正文每个数字与计算结果逐一核对；打印版可存 PDF |
 | 我的工作台 | `/workbench`、`/viz/:id` | 智能体或本人生成的图表、管网定位、工艺图定位；可固定，按查看者权限实时重绘 |
 | 知识库 | `/kb` | 规程、手册、制度、设备说明书检索（关键词+语义混合）、案例库与相似案例、案例审核、文档上传、提示注入标记 |
@@ -103,45 +115,53 @@
 
 | 能力 | 内容 |
 |---|---|
-| 身份与权限 | 6 种角色、22 项权限、按热源片区的数据范围；登录、注销、失败锁定 |
+| 身份与权限 | 6 种角色、24 项人员权限（另有网关专用的 `ingest:write`）、按热源片区的数据范围；登录、注销、失败锁定、修改密码；`/users` 用户管理（新建、角色与范围、停用、重置密码，至少保留一个启用的管理员） |
+| 操作引导 | 顶栏“？”菜单或 `/guide/:任务`：跳到对应页面并逐步高亮要操作的位置（8 项任务：调气候补偿曲线、调阀门、审批指令、解除熔断、生成报告、派工单、登记诉求、签发网关令牌）；智能体通过 `guide_show_steps` 返回同样的链接 |
 | 智能体授权 | `/agents` 签发/撤销委托令牌；4 种智能体档案（调度、分析、客服、运维），任何档案都没有批准、审核、个人信息、审计权限 |
-| MCP 工具服务 | 32 个工具，按 R0–R3 风险分级标注；每次调用写审计 |
+| MCP 工具服务 | 48 个工具，按 R0–R3 风险分级标注；每次调用写审计 |
 | 实时推送 | WebSocket 按用户权限与数据范围推送快照，令牌失效立即断开；断线自动重连并回退 HTTP 轮询 |
 
-**设计文档工具实现情况**：设计文档共列出 48 个工具，已实现 31 个；另实现 1 个文档外工具 `service_handoff_to_dispatch`（客服移交调度，对应设计文档第九节“移交”），合计 32 个。
+**设计文档工具实现情况**：设计文档共列出 48 个工具，已实现 47 个；另实现 1 个文档外工具 `service_handoff_to_dispatch`（客服移交调度，对应设计文档第九节“移交”），合计 48 个。
 
 | 类别 | 已实现 |
 |---|---|
-| 数据查询（9） | `data_search_objects`、`data_get_realtime`、`data_get_timeseries_summary`、`data_get_alarms`、`data_get_weather` |
-| 分析诊断（8） | `analyze_anomaly_detect`、`analyze_energy_benchmark`、`analyze_control_effect` |
-| 预测与仿真（7） | `predict_heat_load`、`optimize_station_curve` |
+| 数据查询（9） | 全部：`data_search_objects`、`data_get_realtime`、`data_get_timeseries_summary`、`data_get_alarms`、`data_get_weather`、`data_get_topology`、`data_get_asset`、`data_query_metrics`、`data_get_room_temp_stats` |
+| 分析诊断（8） | 全部：`analyze_anomaly_detect`、`analyze_energy_benchmark`、`analyze_control_effect`、`analyze_room_temp_compliance`、`analyze_compare`、`analyze_hydraulic_imbalance`、`analyze_equipment_health`、`analyze_root_cause` |
+| 预测与仿真（7） | 6 个：`predict_heat_load`、`optimize_station_curve`、`predict_complaints`、`sim_scenario_whatif`、`sim_hydraulic_thermal`、`optimize_dispatch`（**未实现 `optimize_power_heat`**） |
 | 调控执行（7） | 全部：`control_get_autonomy_policy`、`control_draft_command`、`control_safety_check`、`control_request_approval`、`control_execute`、`control_monitor_effect`、`control_rollback` |
 | 运维与客服（9） | 全部：`ops_query_workorders`、`ops_create_workorder`、`ops_suggest_assignee`、`ops_plan_patrol`、`ops_shift_handover`、`service_customer_360`、`service_classify_request`、`service_draft_reply`、`service_send_notice` |
-| 知识、生成与接入（8） | `kb_search`、`kb_find_similar_cases`、`kb_save_case`、`doc_generate_report`、`viz_render` |
+| 知识、生成与接入（8） | 全部：`kb_search`、`kb_find_similar_cases`、`kb_save_case`、`doc_generate_report`、`viz_render`、`guide_show_steps`、`onboard_map_points`、`onboard_check_data_quality` |
 
 ### 未完成的功能
 
-**设计文档中尚未实现的 17 个工具**
+**设计文档中尚未实现的工具**
 
-| 类别 | 未实现 | 说明 |
-|---|---|---|
-| 数据查询 | `data_get_topology`、`data_get_asset`、`data_get_room_temp_stats`、`data_query_metrics` | 拓扑和台账目前只在 `/api/meta` 和配置文件里；室温统计、通用指标查询有页面接口，未包装成工具 |
-| 分析诊断 | `analyze_hydraulic_imbalance`、`analyze_equipment_health`、`analyze_room_temp_compliance`、`analyze_root_cause`、`analyze_compare` | 水力失调、设备健康、室温达标专项分析、根因分析、对比分析 |
-| 预测与仿真 | `predict_complaints`、`sim_hydraulic_thermal`、`sim_scenario_whatif`、`optimize_dispatch`、`optimize_power_heat` | 投诉预测、管网水力热力仿真、假设情景推演、多热源负荷分配、热电协同优化。当前仿真只到单站稳态，没有管网水力计算 |
-| 生成与接入 | `guide_show_steps`、`onboard_map_points`、`onboard_check_data_quality` | 页面操作引导、新站点位自动映射、接入后数据质量体检 |
+| 工具 | 原因 |
+|---|---|
+| `optimize_power_heat`（热电协同优化） | 热电联产首站的供热量由汽轮机抽汽决定，优化需要机组热电特性（抽汽量—发电量关系、最小技术出力）和上网电价，演示数据里没有。`optimize_dispatch` 对 HS01 会明确返回“未实现，按负荷跟随运行”，不给出编造的结果 |
+
+**结果可信度上需要知道的限制**
+
+| 方面 | 现状 |
+|---|---|
+| 投诉预测 | 投诉强度 λ = 0.001 件/(户·℃·h) 是**假设值**，没有用真实投诉数据标定；接口在 `assumptions` 里写明，置信度固定报 0.4。有历史投诉与室温数据后应做泊松回归标定 |
+| 管网水力仿真 | 星形简化管网（各站并联在热源泵出口），泵扬程曲线 H₀ 取当前压差的 1.25 倍（假设），没有真实管段长度、管径和环网；适合看“关一个站对其他站的方向和量级”，不适合做管网设计计算 |
+| 调度优化 | 热泵站用线性规划、锅炉房用动态规划（启停成本 300 元/次，假设）；电价是分时电价示例；节省量对比的基准是平台内的“现行规则”，不是真实运行记录 |
+| 点位映射 | 关键词 + 单位族 + 量程规则，不是训练出的模型；置信度不足或有歧义的一律要求人工确认，确认前不写点表 |
+| 数据 | 全部为仿真数据；SCADA 模式的“现场数据”来自网关模拟器 |
 
 **投入生产前需要补齐的部分**
 
 | 方面 | 现状 | 需要做的 |
 |---|---|---|
-| 数据来源 | 内置仿真器 | 接入 SCADA/采集网关，见 [对接指南](docs/SCADA对接指南.md)。**对接接口目前只是规范，代码尚未实现** |
-| 历史数据 | 内存中的 pandas DataFrame，启动时生成 | 时序数据库（TDengine / TimescaleDB / InfluxDB） |
-| 运行状态持久化 | 用户、委托令牌登记簿、调控草案与指令、审计、报警、熔断状态在内存中，重启丢失 | 关系库持久化；审计至少保存一个完整采暖季 |
-| 身份认证 | 演示账号 | 企业统一身份认证（LDAP / OAuth2 / OIDC），角色和数据范围由组织架构同步 |
-| 密钥 | `HEATNET_SECRET` 环境变量，不设则每次启动随机生成 | KMS 托管、定期轮换 |
+| 现场对接 | 平台侧接口、点表、签名下发、回读确认、网关管理已实现，并用网关模拟器验证 | 与 SCADA/网关厂商按对接指南联调；先只读影子运行，再少量站点 L1 开放控制 |
+| 时序数据 | 逐时宽表 + 原始采样表在关系库中（原始采样默认保留 7 天） | 站点规模大或秒级数据长期保存时改用 TimescaleDB / TDengine |
+| 身份认证 | 本地账号（数据库），可修改密码、管理用户 | 企业统一身份认证（LDAP / OAuth2 / OIDC），角色和数据范围由组织架构同步 |
+| 密钥 | 令牌签名密钥与指令签名私钥保存在数据目录（权限 600），也可用 `HEATNET_SECRET` 指定 | KMS / HSM 托管、定期轮换 |
 | 安全网关 | 批准与令牌签发在同一后端进程内 | 独立部署的安全网关 |
-| 部署 | 单进程、无容器化、无高可用 | 容器化、多实例（实时引擎需单实例或分片）、反向代理与 TLS、监控告警与日志采集 |
-| 主数据 | 虚构的楼栋、住户、维修人员 | 营收客服系统、GIS、排班系统 |
+| 部署 | 单进程（实时引擎在进程内）；无容器化、无高可用 | 容器化、反向代理与 TLS、监控告警与日志采集；实时引擎需单实例或按热源分片 |
+| 知识库 | 文档与案例仍是数据目录下的文件 | 迁入数据库或文档管理系统 |
+| 主数据 | 虚构的楼栋、住户、维修人员（已入库，`asset_*` 表） | 营收客服系统、GIS、排班系统 |
 | 通知 | 模拟下发 | 短信网关、小程序订阅消息，回执写回 |
 | 诉求分类 | 关键词规则，留出集类别准确率 65%、紧急召回 22% | 用历史工单训练分类模型，规则保留为证据与兜底 |
 | 向量检索 | 需要能下载或离线提供 bge-small-zh 模型；不可用时退回关键词检索 | 离线部署模型文件（`HEATNET_EMBED_PATH`） |
@@ -157,54 +177,76 @@
 - Node.js 18 及以上（Vite 6 的要求）
 - 可选：能访问模型下载源，或已离线准备好 bge-small-zh 模型（用于语义检索）
 
-### 安装与启动
+### 安装
 
 ```bash
-# 后端
-cd backend
-pip install -r requirements.txt
-uvicorn app.main:app --port 8000
+cd backend && pip install -r requirements.txt
 ```
 
 ```bash
-# 前端（另开一个终端）
-cd frontend
-npm install
-npm run dev          # http://localhost:5173，/api 与 /ws 自动代理到 8000 端口
+cd frontend && npm ci
 ```
 
-也可以在仓库根目录执行 `./run.sh` 同时启动两端。
+### 启动（三种方式，均在仓库根目录执行）
 
-启动时会生成两个采暖季的逐时仿真历史（约 1 秒），AI 模型在后台预热，首次打开 AI 页面可能稍等片刻。打开 http://localhost:5173 用演示账号登录，登录页可一键选择账号：
+```bash
+./run.sh prod        # 单进程：构建前端（已是最新则跳过）后，后端在 8000 端口同时提供页面和 API；仿真数据
+```
+
+```bash
+./run.sh scada       # SCADA 接入演示：平台以 HEATNET_SOURCE=scada 启动，并启动网关模拟器上报数据、执行指令
+```
+
+```bash
+./run.sh             # 开发：后端 8000 + 前端开发服务器 5173（热更新，/api 与 /ws 自动代理）
+```
+
+`prod`、`scada` 模式打开 http://localhost:8000 ，开发模式打开 http://localhost:5173 。端口用 `HEATNET_PORT` 修改。`scada` 后面的参数原样传给网关模拟器，用来注入故障，例如 `./run.sh scada --local ST13 --offline ST05`（ST13 处于就地控制、ST05 通讯中断），可用参数见 `python -m gateway_sim --help`。
+
+首次启动会建库建表，并生成两个采暖季的逐时仿真历史写入数据库（SQLite 约 2 秒，PostgreSQL 约 3 秒）；之后启动直接读库，仿真模式下会补齐停机期间缺的小时。数据默认在 `backend/data/heatnet.db`，删除 `backend/data` 即恢复初始状态。
+
+使用 PostgreSQL：
+
+```bash
+HEATNET_DB_URL='postgresql+psycopg://用户:密码@主机:5432/heatnet' ./run.sh prod
+```
+
+数据库需事先建好（`CREATE DATABASE heatnet`），表由平台自动创建。
+
+用演示账号登录，登录页可一键选择账号（改过密码的账号不再显示）：
 
 | 账号 / 密码 | 角色 | 适合体验 |
 |---|---|---|
-| admin / admin123 | 系统管理员 | 全部功能 |
+| admin / admin123 | 系统管理员 | 全部功能，含用户管理、接入管理 |
 | chief / chief123 | 值班调度长 | 批准调控、解除熔断、审核案例与事故报告 |
 | dispatcher / disp123 | 调度员 | 草拟和下发调控、工单、报告 |
 | manager / mgr123 | 经营管理 | 统计、节能、报告 |
 | zhao / zhao123 | 片区站长 | 只看城北燃气调峰锅炉房片区（HS02 + 4 个站） |
 | service / svc123 | 客服坐席 | 客服中心、用户通知、查看完整用户信息 |
 
+生产环境设置 `HEATNET_DEMO=0`：只创建 `admin` 一个账号，密码取 `HEATNET_ADMIN_PASSWORD`，不设则随机生成并打印在启动日志里；其他账号在“用户管理”页创建。
+
+**体验 SCADA 链路**：`./run.sh scada` 启动后，顶栏显示“SCADA”；“接入管理”页可看到 3 个网关在线、点位最新值与原始采样；在任一热力站页调整循环泵频率并审批下发，“接入管理 → 网关指令”里能看到指令从“已下发”到“回读确认”，指令记录显示网关回执。用 `--local ST13` 启动时，对 ST13 的指令会在安全校验阶段被“站点处于就地控制”拦截。
+
 ### 测试
 
 ```bash
-cd backend && pytest -q                 # 94 项；真实向量模型测试默认跳过
+cd backend && pytest -q                 # 117 项（1 项真实向量模型测试默认跳过），使用临时 SQLite
 ```
 
 ```bash
-cd frontend && npm run typecheck        # 前端类型检查
+cd backend && HEATNET_TEST_PG_URL='postgresql+psycopg://postgres@localhost/heatnet_test' pytest -q   # 同一套测试跑在 PostgreSQL 上（会清空该库）
+```
+
+```bash
+cd frontend && npm run build            # 含类型检查（vue-tsc）
 ```
 
 评测命令：`python -m app.services.kb_eval`（知识库检索）、`python -m app.services.service_eval`（诉求分类），均在 `backend` 目录下运行。
 
-### 生产构建
+### 生产部署
 
-```bash
-cd frontend && npm run build            # 产物在 frontend/dist
-```
-
-用 Nginx 等托管 `dist`，并把 `/api` 和 `/ws`（WebSocket，需要 Upgrade 头）反向代理到后端。后端用 `uvicorn app.main:app --host 0.0.0.0 --port 8000` 启动，并设置 `HEATNET_SECRET`、`HEATNET_DEMO=0`、`HEATNET_DATA_DIR`。
+`./run.sh prod` 即单进程部署：后端在 `frontend/dist` 存在时直接托管页面（`HEATNET_STATIC_DIR` 可指定其他目录），前端路由回退到 `index.html`。前面加 Nginx 做 TLS 时把所有路径反向代理到后端，`/ws` 需要 Upgrade 头。生产环境至少设置 `HEATNET_DEMO=0`、`HEATNET_ADMIN_PASSWORD`、`HEATNET_DB_URL`（PostgreSQL）、`HEATNET_DATA_DIR`（存放密钥文件，需备份）。
 
 ### 接入大模型智能体
 
@@ -214,9 +256,17 @@ cd frontend && npm run build            # 产物在 frontend/dist
 
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
-| `HEATNET_SECRET` | 每次启动随机生成 | 令牌签名密钥；不设置时重启后所有登录和委托令牌失效 |
-| `HEATNET_DEMO` | `1` | 设为 `0` 关闭登录页的演示账号列表 |
-| `HEATNET_DATA_DIR` | `backend/data` | 知识库上传文档与案例、工单、诉求、通知、报告、可视化的存储目录 |
+| `HEATNET_DB_URL` | `sqlite:///<数据目录>/heatnet.db` | 数据库地址；PostgreSQL 用 `postgresql+psycopg://用户:密码@主机:5432/库名` |
+| `HEATNET_SOURCE` | `sim` | 数据来源：`sim` 内置仿真器；`scada` 只接收采集网关上报，调控经网关下发 |
+| `HEATNET_DATA_DIR` | `backend/data` | 数据目录：SQLite 文件、令牌签名密钥 `secret.key`、指令签名私钥 `command_signing.key`、知识库上传文档与案例、演示网关令牌 |
+| `HEATNET_SECRET` | 数据目录下 `secret.key`（首次启动生成，权限 600） | 令牌签名密钥；设置后优先使用 |
+| `HEATNET_DEMO` | `1` | `1` 创建 6 个演示账号并在登录页列出；`0` 只创建 admin |
+| `HEATNET_ADMIN_PASSWORD` | 随机生成并打印在日志 | `HEATNET_DEMO=0` 时 admin 的初始密码 |
+| `HEATNET_CMD_TTL` | `60` | SCADA 模式：网关指令有效期（秒），过期未被网关接收即作废 |
+| `HEATNET_CMD_CONFIRM_TIMEOUT` | `60` | SCADA 模式：网关接收后等待回读确认的时间（秒），超时标为“未确认”，**不自动重发** |
+| `HEATNET_RAW_RETENTION_DAYS` | `7` | SCADA 模式：原始采样（`ts_raw`）保留天数；逐时汇总永久保留 |
+| `HEATNET_STATIC_DIR` | `frontend/dist` | 后端托管的前端构建目录；不存在则只提供 API |
+| `HEATNET_PORT` / `HEATNET_HOST` | `8000` / `0.0.0.0` | `run.sh` 使用的端口和监听地址 |
 | `HEATNET_EMBED` | `auto` | 向量检索：`auto` 加载失败则退回关键词；`off` 关闭；`required` 加载失败即报错 |
 | `HEATNET_EMBED_MODEL` | `BAAI/bge-small-zh-v1.5` | 向量模型名 |
 | `HEATNET_EMBED_PATH` | 无 | 本地 ONNX 模型目录（离线部署） |
@@ -229,18 +279,41 @@ cd frontend && npm run build            # 产物在 frontend/dist
 | `HEATNET_BREAKER_RESET_WINDOW_MIN` | `10` | 熔断：解除前检查的最近时段（分钟） |
 | `HEATNET_API` / `HEATNET_TOKEN` / `HEATNET_MODEL` | `http://127.0.0.1:8000` / 无 / 无 | MCP 服务：后端地址、委托令牌、模型标签 |
 
+## 数据库与持久化
+
+`backend/app/db.py` 用 SQLAlchemy Core 定义 28 张表，SQLite 与 PostgreSQL 共用同一套定义（首次启动自动建表，PostgreSQL 上 JSON 字段为 JSONB）。
+
+| 类别 | 表 | 内容 |
+|---|---|---|
+| 台账 | `asset_sources`、`asset_stations`、`asset_equipment`、`asset_buildings`、`asset_customers`、`asset_staff` | 热源（含机组）、热力站、站内设备（换热器、调节阀、循环泵、补水泵、热量表）、楼栋、住户、维修人员；首次启动由配置与演示主数据生成 |
+| 采集 | `gateways`、`points`、`ts_raw`、`ingest_batches` | 网关登记、标准点表（现场地址、系数、偏移、量程、读写属性、版本）、原始采样（按点位+时间主键，默认保留 7 天）、上报批号（幂等） |
+| 历史 | `ts_station_hourly`、`ts_source_hourly` | 逐时宽表（每站/每热源每小时一行，含供回温、压力、流量、阀位、热量、电、水等全部指标）；统计、AI、报告、诊断都从这里取数 |
+| 身份 | `users`、`agent_tokens`、`revoked_tokens` | 账号（PBKDF2 哈希）、委托令牌与网关令牌登记簿（不存明文）、注销名单 |
+| 调控 | `drafts`、`commands`、`gateway_commands`、`audit_log`、`breaker_state` | 草案、指令（含回滚前设定）、网关指令与回执、审计、熔断状态与事件 |
+| 运行 | `alarm_log`、`workorders`、`handoffs`、`service_requests`、`notices`、`reports`、`viz`、`meta_kv` | 报警历史、工单、移交、诉求、通知、报告、可视化、杂项（历史锚点、最近巡检等） |
+
+写入策略：业务服务在内存中保留工作集，每次变更同步写库（write-through），启动时从库加载。这样接口延迟不受数据库影响，重启后状态完整恢复（`tests/test_persistence.py` 覆盖：会话、委托令牌、注销、草案/指令/审计、已用审批令牌不能复用、熔断、工单、新建用户、报警历史）。
+
+历史数据：首次启动按固定种子生成两个采暖季的逐时数据写库；之后仿真模式每小时追加一行，重启时补齐停机期间的小时；SCADA 模式由实时上报每小时汇总，或网关补传整点数据。
+
 ## 与真实数据采集系统（SCADA）对接
 
-完整说明见 **[docs/SCADA对接指南.md](docs/SCADA对接指南.md)**，包括对接架构、标准点表、双方需要提供的接口（含请求/响应示例）、控制下发时序与失败处理、安全要求、需要改造的代码模块和实施步骤。
+接口规范见 **[docs/SCADA对接指南.md](docs/SCADA对接指南.md)**（对接架构、标准点表、双方接口与示例、控制时序、安全要求、实施步骤）。**平台侧已全部实现**，用 `HEATNET_SOURCE=scada` 启用：
 
-要点：
+| 指南章节 | 实现 |
+|---|---|
+| 4.1–4.4 实时上报、历史补传、事件、心跳 | `POST /api/ingest/realtime|history|events|heartbeat`（`backend/app/scada/ingest.py`）：网关身份与负责范围校验、批号幂等、乱序丢弃、现场地址按系数/偏移换算、超量程标“可疑”、原始采样入库、小时汇总 |
+| 4.5 指令结果回调 | `POST /api/ingest/commands/{id}/result`：状态只进不退，回读值与设定不一致判失败 |
+| 4.6 点表下发 | `GET /api/ingest/point-map`（点表改动后版本号 +1，网关心跳时获知） |
+| 5 网关侧接口 | 推送模式调用网关的 `POST {push_url}/commands`；拉取模式网关轮询 `GET /api/ingest/commands/pending` |
+| 6 控制时序与失败处理 | `backend/app/scada/dispatch.py`：Ed25519 签名、有效期、回读确认、超时“未确认”不重发、回滚同样走网关 |
+| 7 安全 | 网关令牌（只有 `ingest:write` 权限，人员和智能体都拿不到）、指令签名、就地控制/通讯中断时安全校验直接拦截 |
+| 实时引擎 | `backend/app/scada/engine.py`：用上报值组成与仿真模式相同的快照，报警、熔断、统计、AI 全部复用；35 秒无心跳或 30 秒无数据判离线 |
+| 管理界面 | “接入管理”页（网关、点表、网关指令、点位映射助手、数据质量） |
 
-- **平台不直连 PLC。** 由 SCADA 或采集网关负责协议转换（OPC UA、Modbus、IEC 104、MQTT 等），平台只和网关之间走 HTTPS/MQTT 接口。
-- **采集和控制分通道**：采集通道只读、量大，控制通道写入、量小，需要双向认证、指令签名和回读确认。
-- **现场联锁保持不变**：平台的安全校验是额外一层，不替代 PLC 本地的限值与联锁保护。
-- **平台需要提供的接口**：实时数据上报、历史补传、设备报警/事件上报、网关心跳、指令执行结果回调、点表下发。
-- **SCADA/网关需要提供的接口**：指令写入、指令状态查询、点位回读、历史查询（可选）、点位浏览、健康检查。
-- 建议先以**只读影子模式**运行（只采集、不下发），再在少量站点以 L1 人工审批方式开放控制。
+网关模拟器 `backend/gateway_sim/` 按指南实现网关一侧：上报、心跳、事件、拉取/推送收指令、验签、写入、回读确认，并可注入故障（就地控制、通讯中断、回读不一致、不确认）。`tests/test_scada.py` 用它覆盖了上线判定、校验与幂等、乱序、换算、补传、拉取/推送下发、就地拒绝、篡改签名、回读不一致、确认超时与回滚。
+
+要点仍然是：平台不直连 PLC；采集和控制分通道；现场联锁保持不变；建议先以只读影子模式运行，再在少量站点以 L1 人工审批开放控制。
 
 ## 调控指令安全链路
 
@@ -270,7 +343,7 @@ cd frontend && npm run build            # 产物在 frontend/dist
 - **解除**：不会自动解除。须由有批准权的人工会话（值班调度长、管理员）填写复核结论后解除；若最近 10 分钟数据缺失率仍超阈值则不允许解除。解除时清空已计入的回滚，否则窗口内的旧回滚会让它立刻再次熔断。
 - **人工熔断**：调度长可主动熔断某个管网（如管网检修期间收回自动化权限）。
 - 阈值可用环境变量调整：`HEATNET_BREAKER_ROLLBACKS`、`HEATNET_BREAKER_WINDOW_MIN`、`HEATNET_BREAKER_MISSING`、`HEATNET_BREAKER_MIN_COVERAGE_MIN`、`HEATNET_BREAKER_RESET_WINDOW_MIN`。默认值是起步建议，应按试点数据校准。
-- 熔断状态与事件在内存中，服务重启后恢复为正常状态（与审计等其他运行状态一样，生产环境需持久化）。
+- 熔断状态与事件写入数据库（`breaker_state`），服务重启后保持熔断，仍须人工复核解除。
 
 ## 算法说明（数据分析口径）
 
@@ -311,6 +384,63 @@ Q = k2·(Tin − Tout)      （围护结构）
 
 ### 6. 调控效果评估（`control_effect`）
 双重差分（DiD）：`(处理站 后/前 − 1) − (对照组 后/前 − 1)`，指标为度日数修正单耗，对照组为同期未调整且无异常的站点，从而扣除天气和共同趋势的影响。
+
+## 诊断、预测与优化（数据分析口径）
+
+这些功能对应设计文档第三、四、八节新增的 16 个工具，页面在“诊断与仿真”和“接入管理”。每个结果都带 `method` 字段说明口径，假设值在 `assumptions` / `warnings` 中写明。
+
+### 7. 室温达标（`services/diagnose.py · room_temp_compliance`）
+
+- **达标**：典型室温 ≥ 18℃ 的小时占比（POL-02 §1）；**过量供热**：> 23.5℃；全网达标率按“站·小时”加权。
+- 受影响户数 = 户数 ×（1 − 达标率），是估算，不是逐户测量。
+
+### 8. 对比分析（`compare`）
+
+- **多对象**：同一时段各对象逐日计算指标后取均值，给出较均值偏差与排名。单耗做度日数修正（与统计分析同口径），否则气温不同的时段不可比。
+- **两期对比**：本期与基期的逐日序列做 **Welch t 检验**（不假设两期方差相等），p < 0.05 记为显著。注意：逐日数据有自相关，有效样本量小于天数，p 值偏乐观，结论应结合差值大小看。
+
+### 9. 水力失调（`hydraulic_imbalance`）
+
+- 失调度 **x = 实际一次流量 / 所需流量**。所需流量不是设计值，而是用机理模型**反解**：在当前室外温度和一次供温下，用 brentq 求根找到使该站稳态室温恰好 20℃ 的一次流量。这样把“供热需求不同”与“水力分配不均”分开。
+- 欠流 x < 0.85、过流 x > 1.15；同时看阀门饱和小时数，区分“阀已全开仍欠流”（资用压差不足）与“阀未开足”（设定或执行器问题）。
+- 网络层面计算 x 与距热源距离的 **Spearman 秩相关**：显著为负是典型的“近端过流、远端欠流”；不显著说明是个别站问题。站点少（每片区 3–5 个）时检验功效很低，p 值仅作参考。
+
+### 10. 设备健康（`equipment_health`）
+
+- **换热器**：UA = Q₂ / LMTD（逆流对数平均温差），与该站基准比较，并用 **Theil–Sen 稳健斜率**估计 30 天趋势（对少量异常点不敏感）。UA 持续下降提示结垢。
+- **先查数据再下结论**：一、二次侧热量平衡偏差 > 8% 时 UA 不可信（测温或热量表有问题），此时不报结垢，改报计量/测温异常。偏差与补水量取“全窗口中位数”和“最近 48 小时中位数”的较大者，避免近期漂移被长窗口中位数掩盖。
+- **循环泵**：按相似定律 P ∝ f³ 把实测功率折算到额定频率后与基准比较。
+- **补水**：与该站正常补水量的倍数。
+
+### 11. 根因分析（`root_cause`）
+
+逐条检验候选原因（一次供温是否低于热源曲线、水力失调度、设定是否低于机理模型所需供温、二次侧温差、气温骤变、近期调控、同站工单分布、补水），每条给出证据与 0–1 的**启发式**证据强度，并附知识库相似案例和现场检查项。它是排序后的假设清单，不是因果推断结论。
+
+### 12. 投诉预测（`services/simopt.py · predict_complaints`）
+
+1. 按气象预报逐时计算各站稳态室温（机理模型），用“当前实测 − 当前稳态”作偏差校正；
+2. 室温按时间常数约 8 小时的一阶滞后逼近稳态；
+3. 每户在站典型室温上叠加该户的固定偏差（楼层、朝向等，演示主数据），累计欠温度时 D = Σ max(0, 18 − 室温)；
+4. 每户投诉概率 p = 1 − exp(−λ·D)，求和得期望投诉数。
+
+**λ = 0.001 是假设值**（约等于“连续 3 天低 1.5℃ 时约 10% 的户投诉”），没有用真实投诉数据标定，接口置信度固定报 0.4。有了历史投诉与室温记录后，可按户·日的欠温度时做泊松回归标定 λ。
+
+### 13. 情景推演与管网仿真（`whatif`、`hydraulic`）
+
+- **情景推演**：改变室外温度、热源供温或某站设定后，各站机理模型稳态重算，汇总到热源负荷率并判断是否超出能力。阀门在气候补偿/定供温模式下按设定自动调节，**不含**管网水力耦合。
+- **管网仿真**：星形简化管网——各站支路并联在热源循环泵出口。泵特性 H = r²·H₀ − a·G²（r 为转速比；**H₀ = 1.25 × 当前压差，是假设**）；支路阻力系数和站内导纳用当前实测流量、压差**标定**（标定误差在结果中报告，当前为 0%）；对新的阀位/泵速用 brentq 解总流量使泵扬程等于支路压降。可以回答“关小 ST09 阀门后其他站流量各增加多少”，结果是方向和量级，不适合做管网设计。
+
+### 14. 调度优化（`optimize_dispatch`）
+
+- **热泵能源站**（热泵 + 电极锅炉 + 蓄热罐）：**线性规划**（scipy HiGHS），决策变量为逐时热泵、电极锅炉出力和蓄热罐充/放热，目标为最小化电费（分时电价，热泵按 COP 随室外温度变化，电极锅炉效率 0.99），约束为逐时负荷平衡、设备容量、罐容量与充放功率、期末蓄热不少于期初，蓄热往返效率 0.98²。负荷取 AI 预测 P50。
+- **燃气锅炉房**：逐时选择运行台数的**动态规划**，锅炉效率 η = 0.93 − 0.06·|负荷率 − 0.75|，每次启动计 300 元（假设），基准为“负荷率超 92% 加一台”的规则。
+- **热电联产首站**：不优化（见未完成功能）。
+- 对比基准都是平台内置的“现行规则”，节省量说明的是“规则 → 优化”的差，不是相对真实历史运行的节省。
+
+### 15. 点位映射与数据质量（`services/onboard.py`）
+
+- **映射**：对每个现场点，用描述中的关键词（中英文、缩写，如“供温”“ST”“sup temp”）、模糊匹配、单位族一致性（温度/压力/流量/百分比/频率…）和量程合理性给每个标准点位打分；置信度 ≥ 0.6 且领先第二候选 ≥ 0.15 才标“自动匹配”，否则“需人工确认”；单位不同自动给出换算系数（如 kPa → MPa 为 0.001）；两个现场点争同一标准点时都降为人工确认。智能体工具 `onboard_map_points` 只返回建议（R1），写入点表必须由有 `gateway:manage` 权限的人在页面确认。
+- **数据质量**：完整率（按期望小时数）、卡死（连续 ≥ 12 小时数值完全不变）、跳变（逐时差分的稳健 z 分数 > 8，用中位数绝对偏差估计尺度）、越量程（点表量程），以及物理一致性（供温应高于回温、一次侧温度高于二次侧、一二次侧热量平衡），汇总为 0–100 分。
 
 ## 身份认证、权限与数据范围
 
@@ -355,7 +485,8 @@ Q = k2·(Tin − Tout)      （围护结构）
 
 - 令牌为 HMAC-SHA256 签名的 JSON（会话 12 小时，委托最长 90 天），带 `jti` 便于注销/撤销；签名密钥取环境变量 `HEATNET_SECRET`，未设置时每次启动随机生成（重启后需重新登录、重新签发委托令牌）。
 - 密码以 PBKDF2-SHA256 加盐存储；同一账号 5 分钟内连续失败 5 次锁定。
-- 用户、令牌登记簿和审计都在内存中，演示用；生产环境需持久化（知识库已持久化，见下节）。
+- 用户、委托/网关令牌登记簿、注销名单、审计都在数据库中，重启后登录状态、撤销与审计保留。签名密钥默认保存在数据目录的 `secret.key`（权限 600），重启不变。
+- 采集网关是第三种身份（`kind=gateway`）：令牌只有 `ingest:write`，只能上报自己负责的热源片区数据，由管理员在“接入管理”页签发（旧令牌同时作废）。
 
 ## 知识库
 
@@ -535,7 +666,7 @@ Q = k2·(Tin − Tout)      （围护结构）
 
 ### 局限
 
-- 报警、调控、审计、熔断记录在内存中，只覆盖本次系统启动以后；报告期间早于启动时间时会给出警告。运行数据和工单不受影响。
+- 报警、调控、审计、熔断记录从数据库首次建立起才有（内存只保留最近 300 条报警、2000 条审计作工作集）；报告期间早于记录起点时会给出警告。运行数据和工单不受影响。
 - 事故报告只陈述发生了什么，不判断原因；相似案例的原因只作参考。
 - 现在只按模板成文。如果以后接入大模型润色文字，核对机制保持不变：模型只能改写措辞，正文里出现任何没有登记的数字都会被拒绝。
 
@@ -566,7 +697,7 @@ Q = k2·(Tin − Tout)      （围护结构）
 
 `backend/mcp_server/` 按《智慧供热平台 · 智能体工具清单设计》把平台能力包装成 MCP 工具，Claude Desktop、Claude Code 或任何 MCP 客户端都可以直接调用。
 
-### 工具清单（32 个）
+### 工具清单（48 个）
 
 | 工具 | 风险 | 功能 |
 |---|---|---|
@@ -602,6 +733,22 @@ Q = k2·(Tin − Tout)      （围护结构）
 | `service_handoff_to_dispatch` | R2 | 把整楼/片区问题移交调度（设计文档第九节“移交”） |
 | `viz_render` | R0 | 生成图表（凭 data_ref 取数）、在管网拓扑或工艺图上高亮定位，返回链接，可固定到工作台 |
 | `doc_generate_report` | R1 | 生成日报、周报、节能报告、事故报告，返回链接与关键结论；正文数字全部核对 |
+| `data_get_topology` | R0 | 热源—热力站—楼栋拓扑、管网距离、在线状态 |
+| `data_get_asset` | R0 | 设备台账：机组、换热器、阀门、泵、热量表，设计参数与当前运行值 |
+| `data_query_metrics` | R0 | 通用指标查询（对象 × 指标 × 时间粒度），返回摘要与 `data_ref`，可直接交给 `viz_render` |
+| `data_get_room_temp_stats` | R0 | 室温统计：分布、达标率、低于 18℃ 的户数估算 |
+| `analyze_room_temp_compliance` | R1 | 室温达标分析：各站达标率、欠热/过热小时、逐日趋势 |
+| `analyze_compare` | R1 | 多对象对比或两期对比（Welch t 检验） |
+| `analyze_hydraulic_imbalance` | R1 | 水力失调度（实际/所需流量）、阀门饱和、与距离的相关性 |
+| `analyze_equipment_health` | R1 | 换热器 UA 与趋势、热量平衡、泵功率、补水，设备评分 |
+| `analyze_root_cause` | R1 | 按证据强度排序的候选原因、现场检查项、相似案例 |
+| `predict_complaints` | R1 | 未来 24/48/72 小时投诉预测，到站和楼栋（λ 为假设值，结果中注明） |
+| `sim_scenario_whatif` | R1 | 气温/供温/设定变化后的各站稳态与热源负荷 |
+| `sim_hydraulic_thermal` | R1 | 管网水力热力仿真：改阀位、泵速、供温后各站流量与室温 |
+| `optimize_dispatch` | R1 | 多热源/多设备逐时调度优化（LP / DP），与现行规则比较；只给计划，执行仍走调控链路 |
+| `guide_show_steps` | R0 | 返回操作步骤和引导链接，打开后在页面上逐步高亮 |
+| `onboard_map_points` | R1 | 新站点位映射建议（只建议，写入点表须人工确认） |
+| `onboard_check_data_quality` | R1 | 接入数据质量体检：完整率、卡死、跳变、越量程、物理一致性 |
 
 所有工具返回统一封套 `{ok, summary, data, data_ref, evidence, confidence, warnings, error?, trace_id}`（同时提供 MCP 结构化输出 schema），风险等级写在工具描述和 `meta.risk` 里，R3 工具标注 `destructiveHint`。
 
@@ -610,7 +757,7 @@ Q = k2·(Tin − Tout)      （围护结构）
 - **智能体不能批准自己的指令。** MCP 里没有任何“批准”工具。`control_request_approval` 只登记待审批；值班调度在平台 **调控与审计 → 待审批** 中看到申请智能体、理由、安全校验结果和仿真前后对比，批准后系统才签发令牌。L3 站点在校验全部 pass 时由安全网关自动签发，与人工操作同一套规则。
 - **安全校验在后端强制执行**：MCP 服务只是 REST API 的薄客户端，绕过它直接调接口也逃不过校验与令牌验证。
 - **模型不搬运数据**：曲线优化结果通过 `plan_ref` 交给 `control_draft_command`，由服务端重新取方案，避免模型抄错曲线数值。
-- **身份由委托令牌决定**：MCP 服务启动时用令牌调用 `/api/auth/me`，只注册令牌权限覆盖的工具。调度员签发的调度智能体有 27 个工具（含运维只读、用户 360、报告生成和可视化，不能建工单）；分析智能体 14 个（知识库只读，可生成报告和可视化）；客服坐席签发的客服智能体有数据查询、知识库检索、全部 5 个客服工具和工单查询/建单等运维工具，没有任何调控工具；运维智能体有 5 个运维工具和案例沉淀。人工登录令牌不能用来启动 MCP 服务。
+- **身份由委托令牌决定**：MCP 服务启动时用令牌调用 `/api/auth/me`，只注册令牌权限覆盖的工具。调度员签发的调度智能体有 43 个工具（含运维只读、用户 360、报告生成、可视化、诊断仿真优化和操作引导，不能建工单）；分析智能体 30 个（只读分析与预测，可生成报告和可视化，没有任何调控工具）；客服坐席签发的客服智能体有数据查询、知识库检索、全部 5 个客服工具和工单查询/建单等运维工具，没有任何调控工具；运维智能体有 5 个运维工具和案例沉淀。人工登录令牌不能用来启动 MCP 服务。
 - **全程审计**：每次工具调用记录“智能体（代 委托人）”、工具、风险等级、入参（令牌不落库）、结论和 trace_id，身份由后端从令牌解析，智能体无法冒充他人；可选 `--model-label`（或 `HEATNET_MODEL`）把模型/客户端版本一并记入。
 
 ### 运行与接入
@@ -643,7 +790,7 @@ Claude Desktop（`claude_desktop_config.json`）：
 ### 当前局限
 
 - 模型版本只能由接入方通过 `--model-label` 自报（MCP 协议不提供），无法独立核验。
-- 设计文档其余工具（操作引导 `guide_show_steps`、接入实施 `onboard_*` 等）尚未实现。
+- `optimize_power_heat` 未实现（缺热电联产机组特性数据）。
 - `viz_render` 的 GIS 模式用的是拓扑示意图坐标，不是地理坐标；数字孪生模式用的是二维工艺图，不是三维模型。
 - 运维与客服的主数据（楼栋、住户、维修人员）是演示数据；通知为模拟下发；诉求分类是关键词规则，留出集准确率见“运维与客服”一节。
 
@@ -668,8 +815,16 @@ backend/
   app/services/service_eval.py  诉求分类评测（开发集 / 留出集，混淆矩阵与错例）
   app/services/viz.py      可视化：data_ref 白名单与按查看者解析、受限图表规格、拓扑/工艺图定位、工作台
   app/services/reports.py  报告生成：日报/周报/节能/事故报告、数字登记与核对、自包含 HTML
+  app/db.py                数据库：28 张表定义、SQLite/PostgreSQL 通用的读写与 upsert、台账同步
+  app/scada/               SCADA 接入：model 标准点表与网关登记 · ingest 上报接口 · engine 采集实时引擎 · dispatch 签名下发与回执
+  app/services/assets.py   拓扑、设备台账、通用指标查询、室温统计
+  app/services/diagnose.py 室温达标、对比分析、水力失调、设备健康、根因分析
+  app/services/simopt.py   投诉预测、情景推演、管网水力仿真、调度优化
+  app/services/onboard.py  点位映射建议、数据质量体检
+  app/services/guides.py   操作引导（任务 → 页面 → 步骤）
+  gateway_sim/             采集网关模拟器（python -m gateway_sim）：上报、心跳、收指令、验签、回读确认、故障注入
   knowledge/               知识库种子文档、案例与评测查询
-  data/                    运行时数据（上传文档、新增案例），不入库
+  data/                    运行时数据（SQLite 库、密钥、上传文档、新增案例），不入库
   tests/test_api.py        机理一致性、调控链路、统计、AI 的 13 项测试
   tests/test_auth.py       认证、权限、数据范围、委托令牌 9 项测试
   tests/test_mcp.py        MCP 端到端 10 项测试（真实 MCP 客户端 → MCP 服务（委托令牌）→ 后端）
@@ -679,11 +834,16 @@ backend/
   tests/test_viz.py        可视化 16 项测试（对齐与取数、白名单与规格拒绝、文本净化、范围与权限、归属、工作台、MCP）
   tests/test_reports.py    报告 9 项测试（数字核对与篡改检出、与统计口径一致、节能分解恒等式、期间校验、复用、范围与权限、事故报告审核、HTML 转义、持久化、MCP）
   tests/test_ops_service.py  运维与客服 13 项测试（权限与范围、PII 脱敏与审计、注入、工单去重与持久化、通知人工确认、巡检与交接班、MCP 闭环）
+  tests/test_persistence.py  持久化 3 项测试（重启后状态完整恢复、用户管理规则、台账入库）
+  tests/test_scada.py      SCADA 接入 9 项测试（用网关模拟器：上线判定、校验与幂等、乱序、换算、补传、拉取/推送下发、就地拒绝、篡改签名、回读不一致、确认超时与回滚、仿真模式拒收）
+  tests/test_tools.py      新增工具 10 项测试（拓扑台账、指标查询与可视化、达标与对比、水力失调、设备健康、根因、投诉预测、情景与管网仿真、调度优化、引导、映射、数据质量、前端托管）
+  conftest.py              每个测试模块一个全新数据库（SQLite 临时文件，或 HEATNET_TEST_PG_URL 指定的 PostgreSQL）
 docs/
   SCADA对接指南.md         与真实 SCADA/采集网关对接：架构、标准点表、双方接口、控制时序、安全、改造点、实施步骤
 frontend/src/
   components/diagrams/     StationDiagram / SourceDiagram / NetworkTopology 工艺图（SVG，实时绑定 + 流动动画）
-  components/              ClimateCurveEditor（可拖拽曲线）· CommandWizard（五步下发）· EChart · KpiCard
-  views/                   各页面；analytics/ 与 ai/ 为子页面
+  components/              ClimateCurveEditor（可拖拽曲线）· CommandWizard（五步下发）· EChart · KpiCard · GuideTour（操作引导）
+  views/                   各页面；analytics/ 与 ai/ 为子页面；Advanced 诊断与仿真 · Integration 接入管理 · Users 用户管理
+run.sh                     启动脚本：dev / prod / scada
   stores/realtime.ts       WebSocket 实时数据（断线自动重连并回退 HTTP 轮询）
 ```

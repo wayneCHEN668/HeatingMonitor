@@ -157,7 +157,7 @@
       <el-tab-pane v-if="hasAi" label="投诉预测" name="complaints">
         <div class="toolbar">
           <ScopePick v-model="pc.scope" />
-          <el-select v-model="pc.horizon" size="small" style="width: 110px"><el-option v-for="h in [12, 24, 48]" :key="h" :value="h" :label="`未来 ${h} 小时`" /></el-select>
+          <el-select v-model="pc.horizon" size="small" style="width: 110px"><el-option v-for="h in [24, 48, 72]" :key="h" :value="h" :label="`未来 ${h} 小时`" /></el-select>
           <el-button size="small" type="primary" :loading="busy.complaints" @click="run('complaints')">预测</el-button>
         </div>
         <template v-if="res.complaints">

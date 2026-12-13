@@ -138,6 +138,8 @@ class ReportService:
         if db is not None:
             from ..db import reports
             self.reports = {r["report_id"]: r for r in db.load_docs(reports, order_by="generated_at")}
+            if not db.get_meta("records_since"):          # 首次建库：记录覆盖起点
+                db.set_meta("records_since", now_local().isoformat(timespec="seconds"))
 
     # ---------- 范围 ----------
     @staticmethod
@@ -192,10 +194,32 @@ class ReportService:
             "requests": [r for r in self.service.requests.values() if r["station_id"] in stations and s <= r["created_at"] < e],
         }
 
+    def records_since(self) -> datetime:
+        """报警、调控、审计、熔断记录的覆盖起点：数据库首次建立的时间（无数据库时为本次启动），
+        若内存中的最近报警 / 审计窗口已满，则不早于窗口内最早一条（报告只读内存工作集）。"""
+        def _dt(v) -> datetime:
+            return v.replace(tzinfo=None) if isinstance(v, datetime) else datetime.fromisoformat(str(v)).replace(tzinfo=None)
+        if self.db is not None:
+            v = self.db.get_meta("records_since")
+            if not v:
+                v = now_local().isoformat(timespec="seconds")
+                self.db.set_meta("records_since", v)
+            since = _dt(v)
+        else:
+            since = self.started_at()
+        cands = [since]
+        log = self.engine.alarm_log
+        if log and len(log) >= getattr(self.engine, "ALARM_LOG_KEEP", 10 ** 9):
+            cands.append(min(_dt(a["first_ts"]) for a in log))
+        audit = getattr(self.control, "audit", [])
+        if audit and len(audit) >= getattr(self.control, "AUDIT_KEEP", 10 ** 9):
+            cands.append(min(_dt(a["ts"]) for a in audit))
+        return max(cands)
+
     def memory_warning(self, start: datetime) -> list[str]:
-        st = self.started_at()
+        st = self.records_since()
         if start < st:
-            return [f"报警、调控、审计与熔断记录自本次系统启动（{st:%m-%d %H:%M}）起保存在内存中，此前的记录不在本报告内；"
+            return [f"报警、调控、审计与熔断记录从 {st:%Y-%m-%d %H:%M} 起才有，此前的记录不在本报告内；"
                     "运行数据、工单不受影响"]
         return []
 

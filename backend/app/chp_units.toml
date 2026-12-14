@@ -23,6 +23,10 @@ description = "典型 30 MW 抽凝机组 + 6 MW 背压机组 + 尖峰热水锅�
 # coal：标煤耗量 B = b0 + b1·P + b2·P² + bq·Q（t/h），b2 ≥ 0（凸），只在机组运行时计入。
 #   bq 是“抽汽供热相对凝汽发电少损失的冷源损失”折算后的供热煤耗，典型约 0.03–0.04 t/(MW·h)。
 # ramp_mw_per_h：发电功率每小时最大变化量。
+# commitment（可选，不写则整个时域连续运行）：start_cost_yuan 每次启动成本（热态启动的燃油、启动煤耗、厂用电折算）；
+#   min_up_h / min_down_h 最短运行 / 停机时间；init_on 当前是否运行；init_hours 已处于当前状态的小时数；
+#   allow_off = false 表示不允许停机（如承担保供任务）。采暖期热电机组通常连续运行，这里给出参数只是让优化能判断
+#   “停机是否划算”，在默认参数下优化结果仍是连续运行。
 
 [[units]]
 id = "G1"
@@ -32,6 +36,7 @@ type = "extraction"
 operating_region = [[0.0, 15.0], [0.0, 30.0], [40.0, 24.0], [40.0, 16.0], [27.27, 10.91]]
 coal = { b0 = 1.6, b1 = 0.262, b2 = 0.0012, bq = 0.034 }
 ramp_mw_per_h = 9.0
+commitment = { start_cost_yuan = 60000, min_up_h = 8, min_down_h = 6, init_on = true, init_hours = 24 }
 
 [[units]]
 id = "G2"
@@ -41,6 +46,7 @@ type = "backpressure"
 operating_region = [[12.0, 2.88], [25.0, 6.0]]
 coal = { b0 = 0.45, b1 = 0.16, b2 = 0.0, bq = 0.036 }
 ramp_mw_per_h = 3.0
+commitment = { start_cost_yuan = 12000, min_up_h = 6, min_down_h = 4, init_on = true, init_hours = 24 }
 
 # ---------------------------------------------------------------- 尖峰热源
 [peak_heater]

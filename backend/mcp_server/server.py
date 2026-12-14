@@ -905,18 +905,22 @@ def build_server(api: HeatnetAPI, *, audit: bool = True, client_label: str = "")
     @tool("optimize_dispatch", "R1", "热源调度优化")
     def optimize_dispatch(source_id: Annotated[str, Field(description="热源 ID")],
                           horizon_hours: Annotated[int, Field(ge=12, le=72)] = 24) -> Envelope:
-        """按负荷预测优化热源运行：热泵能源站做热泵/电极锅炉/蓄热罐的峰谷电价线性规划，燃气锅炉房做运行台数动态规划；
-        返回逐时计划和相对现行规则的成本节省。热电联产首站请用 optimize_power_heat。只给计划，不下发。"""
+        """按负荷预测优化热源运行（机组启停 + 负荷分配，混合整数规划）：逐时决定每台锅炉/热泵是否运行及出力，
+        含最小负荷（只在运行时生效）、最短运行/停机时间、启动成本；热泵 COP 随供水温度与污水温度变化，
+        热泵能源站同时安排电极锅炉与蓄热罐的峰谷充放。返回逐台启停计划、启动次数和相对现行规则的成本节省。
+        设备参数为假设值（见 assumptions）。热电联产首站请用 optimize_power_heat。只给计划，不下发。"""
         r = api.get_env("/api/optimize/dispatch", source_id=source_id, horizon=horizon_hours)
         d = r["data"]
-        return envelope(r["summary"], {k: d.get(k) for k in ("optimized", "cost", "reason", "method")} |
-                        {"schedule_head": (d.get("schedule") or [])[:6]})
+        return envelope(r["summary"], {k: d.get(k) for k in ("optimized", "model", "cost", "starts", "units", "reason",
+                                                            "findings", "assumptions", "method")} |
+                        {"schedule_head": (d.get("schedule") or [])[:6]}, warnings=r.get("warnings"),
+                        confidence=r.get("confidence"))
 
     @tool("optimize_power_heat", "R1", "热电协同优化")
     def optimize_power_heat(source_id: Annotated[str, Field(description="热电联产热源 ID（演示中为 HS01）")] = "HS01",
                             horizon_hours: Annotated[int, Field(ge=12, le=72)] = 24) -> Envelope:
         """热电联产首站热电协同优化：在满足逐时供热负荷（AI 预测 P50）的前提下，按工况图运行区间、煤耗曲线、爬坡和分时上网电价，
-        决定各机组的供热量与发电功率，使“燃料成本 − 售电收入”最小；与“以热定电”现行方式比较，并给出节省量对基准假设的敏感性。
+        决定各机组的启停、供热量与发电功率，使“燃料成本 + 启动成本 − 售电收入”最小；与“以热定电”现行方式比较，并给出节省量对基准假设的敏感性。
         注意：机组参数、煤耗曲线、电价目前是模拟的假设值（见返回的 assumptions），结论只能说明方法与方向。只给计划，不下发。"""
         r = api.get_env("/api/optimize/power-heat", source_id=source_id, horizon=horizon_hours)
         d = r["data"]

@@ -121,27 +121,228 @@ def test_optimize_dispatch(tc):
     g = get(tc, "dispatcher", "/api/optimize/dispatch", source_id="HS02")
     assert g["optimized"] and g["cost"]["optimized_yuan"] <= g["cost"]["baseline_yuan"] + 1
     assert all(r["part_load_pct"] <= 100.01 for r in g["schedule"])
+    # 机组启停：逐台给出启停序列，满足最小负荷与最短运行/停机时间
+    from app.services import uc
+    assert o["model"] == "uc_heatpump" and {u["id"] for u in o["units"]} == {"HP1", "HP2", "EB1"}
+    assert g["model"] == "uc_boiler" and {u["id"] for u in g["units"]} == {"B1", "B2", "B3"}
+    for res in (o, g):
+        for u in res["units"]:
+            on = [r[f"{u['id']}_on"] for r in res["schedule"]]
+            q = [r[f"{u['id']}_q"] for r in res["schedule"]]
+            if u["commit"]:
+                assert not uc.check_commitment(on, u["init_on"], 24, u["min_up_h"], u["min_down_h"])
+            assert all(y >= u["cap_mw"] * u["min_load_pct"] / 100 - 0.01 for x, y in zip(on, q) if x)
+            assert all(y <= 0.01 for x, y in zip(on, q) if not x)
+    assert all(r["boilers_opt"] == r["B1_on"] + r["B2_on"] + r["B3_on"] for r in g["schedule"])
+    w = tc.get("/api/optimize/dispatch", headers=tc.s["dispatcher"], params={"source_id": "HS03"}).json()
+    assert w["warnings"] and "假设" in w["warnings"][0]
     chp = get(tc, "dispatcher", "/api/optimize/dispatch", source_id="HS01")      # 热电联产首站转到热电协同优化
     assert chp["optimized"] and chp["data_basis"] == "simulated" and chp["assumptions"]
 
 
+# ---------------------------------------------------------------- 机组启停（uc）与热泵 COP 模型
+def _uc_units(src_id, T, price_elec=None, ts1=None, tout=None, **over):
+    from app import plant
+    from app.config import SOURCE_BY_ID
+    from app.services import uc
+    cfg = plant.load_config()
+    units = uc.build_units(SOURCE_BY_ID[src_id], cfg, T=T, price_elec=np.full(T, 0.68) if price_elec is None else price_elec,
+                           ts1=np.full(T, 70.0) if ts1 is None else ts1, tout=np.full(T, -5.0) if tout is None else tout,
+                           init_on={})
+    for u in units:
+        for k, v in over.get(u.id, {}).items():
+            setattr(u, k, v)
+    return units
+
+
+def _pwl_cost(u, q, t):
+    return u.cap * u.scale[t] * u.price[t] * float(np.interp(q / u.cap, u.r, u.g))
+
+
+def _uc_brute(units, D):
+    """穷举所有启停组合（检查最短运行/停机），每小时在分段线性曲线的断点上精确求经济分配。"""
+    import itertools
+
+    from app.services import uc
+    T, best = len(D), float("inf")
+    for bits in itertools.product((0, 1), repeat=len(units) * T):
+        on = np.array(bits).reshape(len(units), T)
+        if any(uc.check_commitment(on[i], u.init_on, u.init_h, u.min_up, u.min_down) for i, u in enumerate(units)):
+            continue
+        total = sum((uc.count_starts(on[i], u.init_on) + uc.terminal_restart(on[i], u.init_on)) * u.start_cost
+                    for i, u in enumerate(units))
+        for t in range(T):
+            run = [u for i, u in enumerate(units) if on[i, t]]
+            if not run:
+                total = total if D[t] == 0 else float("inf")
+                continue
+            if len(run) == 1:
+                u = run[0]
+                total += _pwl_cost(u, D[t], t) if u.rmin * u.cap - 1e-9 <= D[t] <= u.cap + 1e-9 else float("inf")
+                continue
+            a, b = run                                                       # 两台：最优点在某台的断点或边界上
+            cands = list(a.r * a.cap) + list(D[t] - b.r * b.cap)
+            ok = [q for q in cands if a.rmin * a.cap - 1e-9 <= q <= a.cap + 1e-9
+                  and b.rmin * b.cap - 1e-9 <= D[t] - q <= b.cap + 1e-9]
+            total += min((_pwl_cost(a, q, t) + _pwl_cost(b, D[t] - q, t) for q in ok), default=float("inf"))
+        best = min(best, total)
+    return best
+
+
+def test_uc_matches_brute_force():
+    from app.services import uc
+    D = np.array([10.0, 20.0, 12.0, 25.0, 9.0])
+    for over in ({"B1": {"init_on": True}, "B2": {"init_on": False}},
+                 {"B1": {"init_on": True, "min_up": 1, "min_down": 1, "start_cost": 0.0}, "B2": {"init_on": True, "init_h": 1}},
+                 {"B1": {"init_on": False, "init_h": 1}, "B2": {"init_on": True, "start_cost": 5000.0}}):
+        units = _uc_units("HS02", len(D), **over)[:2]
+        plan = uc.solve(units, D, gap=1e-9)
+        assert plan["ok"] and not uc.check(units, plan, D)
+        assert plan["objective"] == pytest.approx(_uc_brute(units, D), rel=1e-6), over
+
+
+def test_uc_min_up_down_and_start_cost():
+    from app.services import uc
+    # 6 MW 只能单台（两台最小负荷合计 8.4 MW），20 MW 必须两台 → 第二台必须跟着负荷启停
+    D = np.array([6, 20, 20, 6, 6, 20, 20, 6, 6, 20.0])
+    two = {"min_up": 2, "min_down": 2}
+    units = _uc_units("HS02", len(D), B1=two, B2={**two, "init_on": False})[:2]
+    plan = uc.solve(units, D, gap=1e-9)
+    assert plan["ok"] and not uc.check(units, plan, D)
+    assert list(plan["on"].sum(axis=0)) == [1, 2, 2, 1, 1, 2, 2, 1, 1, 2]
+    for u in units:
+        u.min_up = 3                                                         # 每段运行 ≥ 3h：两台轮换承担第二台
+    p3 = uc.solve(units, D, gap=1e-9)
+    assert p3["ok"] and not uc.check(units, p3, D)
+    for row in p3["on"]:
+        runs = "".join(map(str, row)).split("0")
+        assert all(len(x) >= 3 for x in runs[1:-1] if x)                    # 中间完整的运行段都 ≥ 3h
+    assert p3["objective"] >= plan["objective"] - 1e-6                      # 约束更紧，成本不会更低
+    units[0].min_down = units[1].min_down = 3
+    units[0].min_up = units[1].min_up = 3
+    assert not uc.solve(units, D)["ok"]                                     # 再加最短停机 3h：无可行解
+    # 10 MW 一台、两台都行；16 MW 必须两台。启动成本为 0 时低负荷停一台省气，启动成本很高时一直两台运行
+    D = np.array([10, 10, 16, 10, 10, 10, 16, 10.0])
+    cheap = _uc_units("HS02", len(D), B1={"start_cost": 0.0, "min_up": 1, "min_down": 1},
+                      B2={"start_cost": 0.0, "min_up": 1, "min_down": 1})[:2]
+    dear = _uc_units("HS02", len(D), B1={"start_cost": 1e6}, B2={"start_cost": 1e6})[:2]
+    pc, pd = uc.solve(cheap, D, gap=1e-9), uc.solve(dear, D, gap=1e-9)
+    assert pc["on"].sum() < pd["on"].sum() == 2 * len(D)
+    assert uc.evaluate(dear, pd)["starts"].sum() == 0 and uc.evaluate(cheap, pc)["starts"].sum() > 0
+    # 当前状态没满足最短停机时间 → 开头几小时必须保持停机
+    held = _uc_units("HS02", 4, B1={"init_on": False, "init_h": 1, "min_down": 3})[:2]
+    p = uc.solve(held, np.array([20.0, 20, 20, 20]))
+    assert not p["ok"]                                                       # 20 MW 需要两台，B1 前 2h 不能启动
+    p = uc.solve(held, np.array([12.0, 12, 20, 20]))
+    assert p["ok"] and list(p["on"][0]) == [0, 0, 1, 1]
+
+
+def test_heatpump_cop_model(tmp_path, monkeypatch):
+    from app import plant
+    cfg = plant.load_config()
+    ts = np.array([55.0, 65, 75, 85])
+    c = plant.cop_full(ts, 12.0, cfg)
+    assert np.all(np.diff(c) < 0)                                           # 供水越热 COP 越低
+    assert plant.cop_full(70, 16.0, cfg) > plant.cop_full(70, 10.0, cfg)    # 污水越热 COP 越高
+    assert np.all(c <= plant.carnot_cop(ts, 12.0, cfg))                    # 不超过卡诺上限
+    assert plant.source_temp(-30, cfg) == cfg["heatpump_model"]["source_temp"]["min_c"]
+    assert plant.plf(1.0, cfg) == 1.0 and plant.hp_cop(70, -5, 0.3, cfg) < plant.hp_cop(70, -5, 0.75, cfg)
+    # 锅炉效率曲线与仿真器原公式 η = 0.93 − 0.06|r − 0.75| 一致
+    r = np.linspace(0.3, 1.0, 15)
+    assert np.allclose(plant.boiler_eff(r, cfg), 0.93 - 0.06 * np.abs(r - 0.75))
+    src = plant.CONFIG_PATH.read_text(encoding="utf-8")
+    bad = tmp_path / "bad.toml"
+    bad.write_text(src.replace("eta_carnot = 0.55", "eta_carnot = 1.2"), encoding="utf-8")
+    with pytest.raises(plant.PlantConfigError, match="eta_carnot"):
+        plant.load_config(bad)
+    alt = tmp_path / "alt.toml"
+    alt.write_text(src.replace("eta_carnot = 0.55", "eta_carnot = 0.45"), encoding="utf-8")
+    monkeypatch.setenv("HEATNET_DISPATCH_CONFIG", str(alt))
+    assert plant.load_config()["heatpump_model"]["eta_carnot"] == 0.45
+
+
+def test_heatpump_station_commitment():
+    from app.config import SOURCE_BY_ID
+    from app.services import uc
+    from app.sim.history import elec_price
+    T = 24
+    hours = (np.arange(T) + 14) % 24
+    labels = [f"12-14 {h:02d}:00" for h in hours]
+    tout = 6 + 3 * np.sin((hours - 9) / 24 * 2 * np.pi)
+    ts1 = 55 + 0.8 * (10 - tout)
+    D = 2.5 + np.cos((hours - 5) / 24 * 2 * np.pi)                          # 低负荷：峰电时段停热泵、靠蓄热
+    price = elec_price(hours)
+    r = uc.run_station(SOURCE_BY_ID["HS03"], D, tout, ts1, labels, price, {}, 40.0)
+    assert r["model"] == "uc_heatpump" and r["cost"]["saving_yuan"] >= -1
+    sch = r["schedule"]
+    peak_off = [x["hp_on"] for x, p in zip(sch, price) if p == price.max()]
+    valley_on = [x["hp_on"] for x, p in zip(sch, price) if p == price.min()]
+    assert min(peak_off) == 0 and min(valley_on) == 2
+    for x in sch:
+        assert x["hp_mw"] + x["eb_mw"] + x["discharge_mw"] - x["charge_mw"] == pytest.approx(x["demand_mw"], abs=0.05)
+        for k in ("HP1", "HP2"):
+            assert x[f"{k}_on"] == 0 or x[f"{k}_q"] >= 0.3 * 2.5 - 0.01   # 只在运行时受最小负荷约束
+    for u in r["units"]:
+        if u["commit"]:
+            on = [x[f"{u['id']}_on"] for x in sch]
+            assert not uc.check_commitment(on, u["init_on"], 24, u["min_up_h"], u["min_down_h"])
+    assert r["cost"]["end_soc_pct"]["plan"] >= 40 - 0.1
+    assert any("COP" in f for f in r["findings"]) and r["assumptions"]
+
+
+def test_chp_commitment():
+    from app.services import chp
+    cfg = chp.load_config()
+    T = 24
+    labels = [f"12-14 {h:02d}:00" for h in range(T)]
+    D = 12 + 4 * np.cos((np.arange(T) - 5) / 24 * 2 * np.pi)               # 负荷很低：背压机组停机由尖峰锅炉补
+    r = chp.run(cfg, D, labels, "测试")
+    g2 = next(u for u in r["units"] if u["id"] == "G2")
+    assert g2["run_hours_opt"] < T and r["cost"]["optimized"]["start_yuan"] >= 12000     # 期末仍停机计再启动
+    for row in r["schedule"]:
+        assert row["G2_on"] == 1 or (row["G2_q"] == 0 and row["G2_p"] == 0)
+    D2 = 31 + 4 * np.cos((np.arange(T) - 5) / 24 * 2 * np.pi)               # 正常负荷：连续运行
+    assert all(u["run_hours_opt"] == T for u in chp.run(cfg, D2, labels, "测试")["units"])
+    # 停机后必须满足最短停机时间：低价 6h 后高价，最短停机 8h 时不能中途再启动
+    for u in cfg["units"]:
+        u["commitment"] = {**u["commitment"], "start_cost_yuan": 0, "min_down_h": 8}
+    price = np.r_[np.full(6, 0.0), np.full(18, 3.0)]
+    plan = chp.optimize_plan(cfg, np.full(T, 12.0), price)
+    assert plan["ok"] and not chp.check_feasible(cfg, plan, np.full(T, 12.0))
+    for i in range(2):
+        off = np.where(plan["on"][i] == 0)[0]
+        if len(off):
+            assert len(off) >= 8 or off.max() == T - 1
+
+
 # ---------------------------------------------------------------- 热电协同（optimize_power_heat）
-def _chp_hour(cfg, D, price):
-    """单小时穷举：枚举两台机组的供热分配与各自发电功率，求“燃料 − 售电”最小值（与 LP 对照）。"""
+def _chp_hour(cfg, D, price, allow_off=True):
+    """单小时穷举：枚举两台机组启停、供热分配与各自发电功率（不足部分由尖峰锅炉补），求“燃料 − 售电 + 启动成本”最小值。
+    初始状态为运行且已满足最短运行时间；单小时内停机即“期末停机”，计一次再启动成本。"""
     from app.services import chp
     g1, g2 = cfg["units"]
     pk = chp._peak_cost_per_mwh(cfg)
+    pcap = cfg["peak_heater"]["capacity_mw"]
+    coal_price = cfg["prices"]["coal_yuan_per_t"]
+    sc = [(u.get("commitment") or {}).get("start_cost_yuan", 0) for u in (g1, g2)]
+    restart = {(a, b): (1 - a) * sc[0] + (1 - b) * sc[1] for a in (0, 1) for b in (0, 1)}   # 期末停机计再启动
     best = float("inf")
-    for q2 in np.linspace(*chp.q_range(g2), 131):
-        for peak in (0.0,):
-            q1 = D - q2 - peak
-            iv1, iv2 = chp.p_interval_at(g1, q1), chp.p_interval_at(g2, q2)
+    for on1, on2 in [(1, 1)] + ([(1, 0), (0, 1), (0, 0)] if allow_off else []):
+        for q2 in (np.linspace(*chp.q_range(g2), 131) if on2 else [0.0]):
+            q1 = min(D - q2, chp.q_range(g1)[1]) if on1 else 0.0
+            if on1 and q1 < chp.q_range(g1)[0] - 1e-9:
+                continue
+            peak = D - q1 - q2
+            if peak < -1e-9 or peak > pcap + 1e-9:
+                continue
+            iv1 = chp.p_interval_at(g1, q1) if on1 else (0.0, 0.0)
+            iv2 = chp.p_interval_at(g2, q2) if on2 else (0.0, 0.0)
             if iv1 is None or iv2 is None:
                 continue
             for p1 in np.linspace(*iv1, 201):
                 for p2 in np.linspace(*iv2, 3):
-                    cost = (float(chp.coal(g1, p1, q1) + chp.coal(g2, p2, q2)) * cfg["prices"]["coal_yuan_per_t"]
-                            + peak * pk - 1000 * price * (p1 + p2))
+                    cost = (float(chp.coal(g1, p1, q1) * on1 + chp.coal(g2, p2, q2) * on2) * coal_price
+                            + peak * pk - 1000 * price * (p1 + p2) + restart[(on1, on2)])
                     best = min(best, cost)
     return best
 
@@ -149,13 +350,21 @@ def _chp_hour(cfg, D, price):
 def test_power_heat_lp_matches_brute_force():
     from app.services import chp
     cfg = chp.load_config()
-    for D, price in [(30.0, 0.19), (30.0, 0.57), (45.0, 0.38), (20.0, 0.19)]:
+    for D, price in [(30.0, 0.19), (30.0, 0.57), (45.0, 0.38), (20.0, 0.19), (12.0, 0.19)]:
         opt = chp.optimize_plan(cfg, np.array([D]), np.array([price]))
         assert opt["ok"] and not chp.check_feasible(cfg, opt, np.array([D]))
         true = chp.evaluate(cfg, opt, np.array([price]))["net_cost_yuan"]
         brute = _chp_hour(cfg, D, price)
-        assert true <= brute + 5, (D, price, true, brute)          # LP 不劣于穷举（穷举网格有离散误差）
+        assert true <= brute + 5, (D, price, true, brute)          # MILP 不劣于穷举（穷举网格有离散误差）
         assert true >= brute - 60, (D, price, true, brute)         # 也不会“好得不可能”
+    # 不允许停机时与“两台都运行”的穷举一致
+    for u in cfg["units"]:
+        u["commitment"] = {**u["commitment"], "allow_off": False}
+    for D, price in [(30.0, 0.19), (20.0, 0.19)]:
+        opt = chp.optimize_plan(cfg, np.array([D]), np.array([price]))
+        assert opt["on"].all()
+        true = chp.evaluate(cfg, opt, np.array([price]))["net_cost_yuan"]
+        assert _chp_hour(cfg, D, price, allow_off=False) - 60 <= true <= _chp_hour(cfg, D, price, allow_off=False) + 5
 
 
 def test_power_heat_follows_price_and_beats_baseline():
@@ -168,7 +377,7 @@ def test_power_heat_follows_price_and_beats_baseline():
     c = r["cost"]
     for k in ("baseline", "optimized"):
         x = c[k]
-        assert x["net_cost_yuan"] == pytest.approx(x["coal_yuan"] + x["gas_yuan"] - x["revenue_yuan"], abs=2)
+        assert x["net_cost_yuan"] == pytest.approx(x["coal_yuan"] + x["gas_yuan"] + x["start_yuan"] - x["revenue_yuan"], abs=2)
     gap = abs(c["lp_vs_true_gap_yuan"]) + 2
     assert all(s["saving_yuan"] >= -gap for s in r["baseline_sensitivity"])      # 对任何基准位置都不劣
     bp = r["by_price_period"]

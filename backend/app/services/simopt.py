@@ -9,8 +9,9 @@ predict_complaints、sim_scenario_whatif、sim_hydraulic_thermal、optimize_disp
   · 管网水力热力仿真：单热源星形简化模型——循环泵 H = r²H₀ − aG²（H₀ 取当前压差的 1.25 倍，假设值），
     各支路阻力 S 与站内导纳 c 用当前实测流量和压差标定，阀门等百分比特性；求解总流量使各支路流量之和与泵曲线一致。
     阀门开度在短时内视为不变（控制器尚未重新调节），所以结果反映的是“调整瞬间的水力再分配”。
-  · 调度优化：热泵能源站为线性规划（scipy HiGHS），燃气锅炉为台数动态规划（含启停成本假设）；
-    热电联产首站转到 optimize_power_heat（services/chp.py），机组热电特性为 chp_units.toml 中的模拟假设值。
+  · 调度优化：燃气锅炉房与热泵能源站为机组启停 + 负荷分配的混合整数规划（services/uc.py，scipy milp / HiGHS），
+    含最小负荷、最短运行/停机时间、启动成本，热泵 COP 随供水温度与污水温度变化（app/plant.py）；
+    设备参数为 dispatch_units.toml 中的假设值。热电联产首站转到 optimize_power_heat（services/chp.py）。
 """
 from __future__ import annotations
 
@@ -19,15 +20,13 @@ import math
 import numpy as np
 from scipy import optimize
 
-from ..config import GAS_LHV_MJ, PRICE, SOURCE_BY_ID, STATION_BY_ID, STATIONS
-from ..sim.history import HP_CAP, elec_price, load_ratio
+from ..config import SOURCE_BY_ID, STATION_BY_ID, STATIONS
+from ..sim.history import elec_price, load_ratio
 from ..sim.physics import build_station_model, interp_curve, valve_fraction
 from .diagnose import heat_at_flow
 from .weather_svc import weather_report
 
 LAMBDA = 0.001          # 每户每 ℃·h 欠温的投诉强度（假设值：连续 3 天低 1.5℃ 约 10% 的户投诉）
-TANK_CAP, EB_CAP, TANK_ETA = 70.0, 10.0, 0.98
-BOILER_CAP, BOILER_START_COST = 14.0, 300.0
 
 
 class SimOptError(ValueError):
@@ -301,104 +300,19 @@ class SimOptService:
         labels = fc["ts"][:horizon]
         hours = np.array([int(x.split(" ")[1][:2]) for x in labels])
         price = elec_price(hours)
-        if src.kind == "heatpump":
-            return self._opt_heatpump(src, demand, tout, labels, hours, price)
-        return self._opt_boilers(src, demand, labels)
+        return self._opt_station(src, demand, tout, labels, price)
 
-    def _opt_heatpump(self, src, D, tout, labels, hours, price):
-        T = len(D)
+    def _opt_station(self, src, D, tout, labels, price):
+        """燃气锅炉房 / 热泵能源站：机组启停 + 负荷分配（MILP，见 services/uc.py）。"""
+        from ..plant import PlantConfigError
+        from .uc import UcError, run_station
+        snap = self.engine.snapshot["sources"].get(src.id, {})
+        init_on = {u["id"]: bool(u.get("running", True)) for u in snap.get("units", []) if "id" in u}
+        soc0 = float(snap.get("tank_soc", 40.0))
         ts1 = interp_curve(tout, src.curve)
-        cop = 4.3 - 0.03 * (ts1 - 60)
-        soc0 = float(self.engine.snapshot["sources"][src.id].get("tank_soc", 40.0)) / 100 * TANK_CAP
-        # 变量：[hp, eb, ch, dis] × T，再接 soc_1..soc_T
-        n = 4 * T + T
-        cost = np.zeros(n)
-        cost[0:T] = 1000 * price / cop
-        cost[T:2 * T] = 1000 * price / 0.99
-        A_eq, b_eq = [], []
-        for t in range(T):
-            row = np.zeros(n)
-            row[t], row[T + t], row[2 * T + t], row[3 * T + t] = 1, 1, -1, 1
-            A_eq.append(row)
-            b_eq.append(D[t])
-            row = np.zeros(n)
-            row[4 * T + t] = 1
-            if t > 0:
-                row[4 * T + t - 1] = -1
-            row[2 * T + t] = -TANK_ETA
-            row[3 * T + t] = 1 / TANK_ETA
-            A_eq.append(row)
-            b_eq.append(soc0 if t == 0 else 0.0)
-        A_ub = [np.eye(n)[4 * T + T - 1] * -1]                # 期末蓄热不少于期初
-        b_ub = [-soc0]
-        bounds = [(0, HP_CAP)] * T + [(0, EB_CAP)] * T + [(0, EB_CAP)] * T + [(0, EB_CAP)] * T + [(0, TANK_CAP)] * T
-        res = optimize.linprog(cost, A_ub=np.array(A_ub), b_ub=b_ub, A_eq=np.array(A_eq), b_eq=b_eq, bounds=bounds,
-                               method="highs")
-        # 基准：现行规则（热泵满发，谷电电极锅炉蓄热，平峰放热）
-        s, base_cost = soc0, 0.0
-        for t in range(T):
-            hp = min(D[t], HP_CAP)
-            rest = D[t] - hp
-            if hours[t] >= 23 or hours[t] < 7:
-                eb = min(EB_CAP, rest + (TANK_CAP - s))
-                s = min(TANK_CAP, s + (eb - rest))
-            else:
-                dis = min(rest, s)
-                s -= dis
-                eb = rest - dis
-            base_cost += 1000 * price[t] * (hp / cop[t] + eb / 0.99)
-        if not res.success:
-            return {"source_id": src.id, "source_name": src.name, "optimized": False,
-                    "reason": f"线性规划无可行解：{res.message}（预测负荷可能超过热泵 + 电极锅炉 + 蓄热的能力）"}
-        x = res.x
-        rows = [{"t": labels[t], "price": _r(price[t], 2), "demand_mw": _r(D[t]), "hp_mw": _r(x[t]), "eb_mw": _r(x[T + t]),
-                 "charge_mw": _r(x[2 * T + t]), "discharge_mw": _r(x[3 * T + t]),
-                 "soc_pct": _r(x[4 * T + t] / TANK_CAP * 100, 1), "cop": _r(cop[t])} for t in range(T)]
-        opt_cost = float(res.fun)
-        return {"source_id": src.id, "source_name": src.name, "optimized": True, "horizon_h": T,
-                "cost": {"baseline_yuan": _r(base_cost, 0), "optimized_yuan": _r(opt_cost, 0),
-                         "saving_yuan": _r(base_cost - opt_cost, 0),
-                         "saving_pct": _r((1 - opt_cost / base_cost) * 100, 1) if base_cost else None},
-                "schedule": rows,
-                "method": "线性规划：最小化用电成本（热泵按 COP、电极锅炉效率 0.99），满足逐时负荷与蓄热罐容量/充放功率约束，"
-                          f"期末蓄热不少于期初；负荷取 AI 预测 P50；蓄热罐往返效率 {TANK_ETA}²；基准为现行规则运行"}
-
-    def _opt_boilers(self, src, D, labels):
-        T = len(D)
-        nmax = sum(1 for u in src.units if u["type"] == "boiler")
-
-        def gas(heat, n):
-            part = heat / (n * BOILER_CAP)
-            if part > 1.0:
-                return None
-            eta = 0.93 - 0.06 * abs(part - 0.75)
-            return heat * 3600 / (eta * GAS_LHV_MJ)          # Nm³/h
-
-        INF = float("inf")
-        best = {n: (gas(D[0], n) * PRICE["gas"] if gas(D[0], n) is not None else INF, [n]) for n in range(1, nmax + 1)}
-        for t in range(1, T):
-            nb = {}
-            for n in range(1, nmax + 1):
-                g = gas(D[t], n)
-                if g is None:
-                    nb[n] = (INF, [])
-                    continue
-                cands = [(c + g * PRICE["gas"] + max(0, n - m) * BOILER_START_COST, path + [n]) for m, (c, path) in best.items()]
-                nb[n] = min(cands, key=lambda x: x[0])
-            best = nb
-        cost, path = min(best.values(), key=lambda x: x[0])
-        if cost == INF:
-            return {"source_id": src.id, "source_name": src.name, "optimized": False, "reason": "预测负荷超过锅炉总容量"}
-        base_n = [max(1, math.ceil(d / (BOILER_CAP * 0.92))) for d in D]
-        base_cost = sum((gas(d, n) or 0) * PRICE["gas"] for d, n in zip(D, base_n)) + \
-            sum(max(0, b - a) for a, b in zip(base_n, base_n[1:])) * BOILER_START_COST
-        rows = [{"t": labels[t], "demand_mw": _r(D[t]), "boilers_opt": path[t], "boilers_rule": base_n[t],
-                 "part_load_pct": _r(D[t] / (path[t] * BOILER_CAP) * 100, 1),
-                 "gas_nm3h": _r(gas(D[t], path[t]), 0)} for t in range(T)]
-        return {"source_id": src.id, "source_name": src.name, "optimized": True, "horizon_h": T,
-                "cost": {"baseline_yuan": _r(base_cost, 0), "optimized_yuan": _r(cost, 0),
-                         "saving_yuan": _r(base_cost - cost, 0),
-                         "saving_pct": _r((1 - cost / base_cost) * 100, 1) if base_cost else None},
-                "schedule": rows,
-                "method": "动态规划选择逐时运行台数：锅炉效率 η=0.93−0.06|负荷率−0.75|，单台 14 MW；"
-                          f"每次启动计 {BOILER_START_COST:.0f} 元（假设）；负荷取 AI 预测 P50；基准为现行按 92% 负荷率加机规则"}
+        try:
+            return run_station(src, D, tout, np.asarray(ts1, float), labels, price, init_on, soc0)
+        except (UcError, PlantConfigError) as e:
+            if e.code in ("OVER_CAPACITY", "INFEASIBLE"):
+                return {"source_id": src.id, "source_name": src.name, "optimized": False, "reason": e.message}
+            raise SimOptError(e.code, e.message) from None

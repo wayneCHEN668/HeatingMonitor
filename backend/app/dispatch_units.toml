@@ -1,0 +1,96 @@
+# 燃气锅炉房与热泵能源站的机组特性 —— optimize_dispatch（机组启停 + 负荷分配）与仿真器共同使用
+#
+# !!! 本文件全部参数都是【假设值 / 模拟数据】，按同类设备的典型值设定，不是任何真实设备的数据。
+# !!! 拿到真实资料后逐项替换即可，代码不需要改：
+#   · 锅炉效率曲线：锅炉热效率试验报告（不同负荷率下的效率）
+#   · 热泵 COP：厂家样本的变工况性能表（不同蒸发/冷凝温度、负荷率下的制热量与输入功率），
+#               用它回归 eta_carnot 与 plf；污水温度最好直接接 SCADA 测点
+#   · 最小负荷、最短运行/停机时间：设备运行规程；启动成本：按燃料/电耗 + 设备损耗折算
+# 也可以用环境变量 HEATNET_DISPATCH_CONFIG 指向另一份同格式的文件。
+# 机组容量取 config.py 中各热源的 cap_mw，不在这里重复。
+#
+# 单位：热 MW、温度 ℃、成本 元、时间 h
+
+[meta]
+data_basis = "simulated"      # simulated = 模拟值；接入真实数据后改为 measured
+
+# ---------------------------------------------------------------- 热泵 COP 模型
+# 满负荷 COP = eta_carnot × T_冷凝 / (T_冷凝 − T_蒸发)（卡诺效率法，温度用开尔文）
+#   T_冷凝 = 供水温度 + cond_approach_k；T_蒸发 = 热源（污水）温度 − evap_approach_k
+#   结果限制在 [cop_min, cop_max]。eta_carnot 0.5–0.6 是常见螺杆/离心式热泵的水平。
+# 实际 COP = 满负荷 COP × plf(负荷率)；plf 为部分负荷系数，按 [负荷率, 系数] 折线插值。
+# 污水温度 = base_c + per_tout × 室外温度，限制在 [min_c, max_c]（冬季城市污水约 10–16℃）。
+[heatpump_model]
+eta_carnot = 0.55
+cond_approach_k = 3.0
+evap_approach_k = 4.0
+cop_min = 1.5
+cop_max = 6.0
+plf = [[0.3, 0.85], [0.5, 0.98], [0.75, 1.02], [1.0, 1.0]]
+
+[heatpump_model.source_temp]
+base_c = 13.0
+per_tout = 0.15
+min_c = 9.0
+max_c = 18.0
+
+# ---------------------------------------------------------------- 燃气锅炉效率
+# [负荷率, 热效率]，折线插值；与仿真器原用的 η = 0.93 − 0.06·|负荷率 − 0.75| 在这些点上一致
+[boiler_model]
+eff = [[0.3, 0.903], [0.5, 0.915], [0.75, 0.93], [1.0, 0.915]]
+
+[eboiler_model]
+eff = 0.99
+
+# ---------------------------------------------------------------- 启停参数（按机组 id）
+# min_load：最小稳定负荷率（只在运行时生效）；start_cost_yuan：每次启动的成本；
+# min_up_h / min_down_h：启动后至少连续运行 / 停机后至少连续停机的小时数。
+# commit = false 表示不做启停决策（出力可连续调到 0，如电极锅炉）。
+[units.B1]
+min_load = 0.3
+start_cost_yuan = 300
+min_up_h = 3
+min_down_h = 2
+
+[units.B2]
+min_load = 0.3
+start_cost_yuan = 300
+min_up_h = 3
+min_down_h = 2
+
+[units.B3]
+min_load = 0.3
+start_cost_yuan = 300
+min_up_h = 3
+min_down_h = 2
+
+[units.HP1]
+min_load = 0.3
+start_cost_yuan = 80
+min_up_h = 2
+min_down_h = 1
+
+[units.HP2]
+min_load = 0.3
+start_cost_yuan = 80
+min_up_h = 2
+min_down_h = 1
+
+[units.EB1]
+commit = false
+min_load = 0.0
+
+# ---------------------------------------------------------------- 蓄热罐
+[storage.TK1]
+capacity_mwh = 70.0
+max_power_mw = 10.0
+eta = 0.98                    # 单程效率，往返 eta²
+
+# ---------------------------------------------------------------- 初始状态
+# 机组当前启停状态取实时快照；已处于该状态多少小时无法从快照得知，按此值假设（≥ 最短运行/停机时间即不受限）
+[initial]
+hours_in_state = 24
+
+[solver]
+time_limit_s = 20
+mip_rel_gap = 0.0001

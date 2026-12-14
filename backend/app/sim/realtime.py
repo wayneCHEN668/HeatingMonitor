@@ -15,6 +15,7 @@ import numpy as np
 from ..config import (ANOMALIES, CP, GAS_LHV_MJ, LIMITS, SOURCE_BY_ID, SOURCES, STATIONS,
                       T_BALANCE, T_DESIGN_OUT)
 from .history import ADOPTIONS, HP_CAP, HistoryStore, elec_price, load_ratio, now_local
+from ..plant import boiler_eff, eboiler_eff, hp_cop
 from .physics import StationModel, interp_curve
 from .weather import outdoor_temp
 
@@ -268,7 +269,7 @@ class Engine:
             bs = [u for u in src.units if u["type"] == "boiler"]
             n_run = max(1, math.ceil(heat / (bs[0]["cap_mw"] * 0.92)))
             part = heat / (n_run * bs[0]["cap_mw"])
-            eta = 0.93 - 0.06 * abs(part - 0.75)
+            eta = float(boiler_eff(part))
             gas = heat * 3600 / (eta * GAS_LHV_MJ)
             for i, u in enumerate(bs):
                 on = i < n_run
@@ -290,15 +291,15 @@ class Engine:
                 eb = rest - dis
                 charge = -dis
             self.tank_soc = float(np.clip((soc + charge * dt / 3600) / cap * 100, 0, 100))
-            cop = 4.3 - 0.03 * (ts1 - 60)
-            prod_kw = hp * 1000 / cop + eb * 1000 / 0.99
+            cop = float(hp_cop(ts1, tout, hp / HP_CAP))
+            prod_kw = hp * 1000 / cop + eb * 1000 / eboiler_eff()
             hps = [u for u in src.units if u["type"] == "heatpump"]
             for u in hps:
                 ld = hp / len(hps)
                 units.append({**u, "running": ld > 0.05, "load": ld / u["cap_mw"] * 100, "cop": cop,
                               "outlet": ts1 - 1})
             units.append({"id": "EB1", "name": "电极锅炉", "type": "eboiler", "running": eb > 0.05,
-                          "load": eb / 10 * 100, "power_kw": eb * 1000 / 0.99})
+                          "load": eb / 10 * 100, "power_kw": eb * 1000 / eboiler_eff()})
             units.append({"id": "TK1", "name": "蓄热罐", "type": "tank", "running": True, "soc": self.tank_soc,
                           "mode": "蓄热" if charge > 0.05 else ("放热" if dis > 0.05 else "静置"),
                           "top_t": 92 - (100 - self.tank_soc) * 0.1, "bottom_t": 50 + self.tank_soc * 0.05})

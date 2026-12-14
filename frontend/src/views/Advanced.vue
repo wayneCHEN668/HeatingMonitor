@@ -248,7 +248,7 @@
         </div>
         <template v-if="res.optimize">
           <el-alert v-if="!res.optimize.optimized" :title="res.optimize.reason" type="info" :closable="false" show-icon />
-          <template v-else-if="res.optimize.assumptions">
+          <template v-else-if="res.optimize.model === 'chp'">
             <el-alert type="warning" :closable="false" show-icon class="mb"
                       :title="`机组热电特性为模拟数据（${res.optimize.data_basis === 'simulated' ? '假设值' : res.optimize.data_basis}），结果只说明方法与方向`"
                       :description="res.optimize.assumptions.join('；')" />
@@ -270,17 +270,36 @@
                 <el-table-column label="节省（元）"><template #default="{ row }">{{ fmtYuan(row.saving_yuan) }}</template></el-table-column>
               </el-table>
             </div>
-            <div class="muted gap">机组：<span v-for="u in res.optimize.units" :key="u.id">{{ u.name }}（供热 {{ u.q_range_mw.join('–') }} MW，发电 {{ u.p_range_mw.join('–') }} MW）；</span></div>
+            <div class="muted gap">机组：<span v-for="u in res.optimize.units" :key="u.id">{{ u.name }}（供热 {{ u.q_range_mw.join('–') }} MW，发电 {{ u.p_range_mw.join('–') }} MW<template v-if="u.commitment">；运行 {{ u.run_hours_opt }}/{{ res.optimize.horizon_h }}h，启动 {{ u.starts_opt }} 次</template>）；</span></div>
             <div class="muted">配置文件：<code>{{ res.optimize.config_file }}</code>。优化结果是建议计划，不下发。</div>
           </template>
           <template v-else>
+            <el-alert v-if="res.optimize.assumptions" type="warning" :closable="false" show-icon class="mb"
+                      :title="`设备特性为${res.optimize.data_basis === 'simulated' ? '模拟的假设值' : res.optimize.data_basis}，结果只说明方法与方向`"
+                      :description="res.optimize.assumptions.join('；')" />
             <div class="kpis">
-              <div><span class="muted">现行规则</span><b>{{ res.optimize.cost.baseline_yuan }}</b> 元</div>
-              <div><span class="muted">优化后</span><b>{{ res.optimize.cost.optimized_yuan }}</b> 元</div>
-              <div><span class="muted">节省</span><b class="ok">{{ res.optimize.cost.saving_yuan }}</b> 元（{{ res.optimize.cost.saving_pct }}%）</div>
+              <div><span class="muted">现行规则</span><b>{{ fmtYuan(res.optimize.cost.baseline_yuan) }}</b> 元</div>
+              <div><span class="muted">优化后</span><b>{{ fmtYuan(res.optimize.cost.optimized_yuan) }}</b> 元</div>
+              <div><span class="muted">节省</span><b class="ok">{{ fmtYuan(res.optimize.cost.saving_yuan) }}</b> 元（{{ res.optimize.cost.saving_pct ?? '-' }}%）</div>
+              <div v-if="res.optimize.starts"><span class="muted">启动次数</span><b>{{ res.optimize.starts.baseline }} → {{ res.optimize.starts.optimized }}</b> 次</div>
             </div>
+            <Findings v-if="res.optimize.findings" :items="res.optimize.findings" :method="res.optimize.method" />
             <EChart :option="opOpt" height="320px" :not-merge="true" />
-            <div class="muted">{{ res.optimize.method }}</div>
+            <template v-if="res.optimize.units">
+              <div class="muted gap">逐台启停计划（色块为运行负荷率，灰色为停机或无出力）</div>
+              <EChart :option="ganttOpt" :height="`${70 + 34 * res.optimize.units.length}px`" :not-merge="true" />
+              <el-table :data="res.optimize.units" size="small" class="gap">
+                <el-table-column prop="name" label="机组" min-width="120" />
+                <el-table-column label="容量 / 最小负荷" min-width="120"><template #default="{ row }">{{ row.cap_mw }} MW / {{ row.min_load_pct }}%</template></el-table-column>
+                <el-table-column label="启动成本" width="90"><template #default="{ row }">{{ row.commit ? `${row.start_cost_yuan} 元` : '—' }}</template></el-table-column>
+                <el-table-column label="最短运行/停机" width="110"><template #default="{ row }">{{ row.commit ? `${row.min_up_h}h / ${row.min_down_h}h` : '连续调节' }}</template></el-table-column>
+                <el-table-column label="当前" width="70"><template #default="{ row }">{{ row.init_on ? '运行' : '停机' }}</template></el-table-column>
+                <el-table-column label="运行小时 规则→优化" min-width="130"><template #default="{ row }">{{ row.run_hours_rule }} → {{ row.run_hours_opt }}</template></el-table-column>
+                <el-table-column label="启动 规则→优化" min-width="110"><template #default="{ row }">{{ row.commit ? `${row.starts_rule} → ${row.starts_opt}` : '—' }}</template></el-table-column>
+              </el-table>
+            </template>
+            <div v-else class="muted">{{ res.optimize.method }}</div>
+            <div v-if="res.optimize.config_file" class="muted gap">配置文件：<code>{{ res.optimize.config_file }}</code></div>
             <div class="muted">优化结果是建议计划，执行仍需按“调控与审计”流程下发并审批。</div>
           </template>
         </template>
@@ -495,27 +514,58 @@ const opOpt = computed<EChartsOption>(() => {
   const s = res.optimize?.schedule ?? []
   const keys = [['hp_mw', '热泵'], ['eb_mw', '电极锅炉'], ['discharge_mw', '蓄热放热']].filter(([k]) => s.some((r: any) => r[k] != null))
   const boilers = s.some((r: any) => r.boilers_opt != null)
+  const units: any[] = res.optimize?.units ?? []
   if (boilers) {
     return {
       tooltip: { trigger: 'axis' },
+      legend: { top: 0 },
+      grid: { top: 40 },
       xAxis: { type: 'category', data: s.map((r: any) => r.t) },
       yAxis: [{ type: 'value', name: 'MW' }, { type: 'value', name: '运行台数', minInterval: 1 }],
       series: [
-        { name: '负荷', type: 'line', showSymbol: false, areaStyle: { opacity: 0.12 }, data: s.map((r: any) => r.demand_mw) },
+        ...units.map((u) => ({ name: `${u.id} 出力`, type: 'bar' as const, stack: 'q', data: s.map((r: any) => r[`${u.id}_q`]) })),
+        { name: '负荷', type: 'line', showSymbol: false, data: s.map((r: any) => r.demand_mw) },
         { name: '优化台数', type: 'line', step: 'end', yAxisIndex: 1, data: s.map((r: any) => r.boilers_opt) },
         { name: '现行规则台数', type: 'line', step: 'end', yAxisIndex: 1, lineStyle: { type: 'dashed' }, data: s.map((r: any) => r.boilers_rule) },
       ],
     }
   }
+  const hasCop = s.some((r: any) => r.cop_full != null)
   return {
     tooltip: { trigger: 'axis' },
+    legend: { top: 0 },
+    grid: { top: 40, right: hasCop ? 90 : 60 },
     xAxis: { type: 'category', data: s.map((r: any) => r.t) },
-    yAxis: [{ type: 'value', name: 'MW' }, { type: 'value', name: '电价 元/kWh' }],
+    yAxis: [{ type: 'value', name: 'MW' }, { type: 'value', name: '电价 元/kWh' },
+      ...(hasCop ? [{ type: 'value' as const, name: 'COP', offset: 48, min: 1, splitLine: { show: false } }] : [])],
     series: [
       ...keys.map(([k, n]) => ({ name: n, type: 'bar' as const, stack: 'p', data: s.map((r: any) => r[k]) })),
       { name: '负荷', type: 'line', showSymbol: false, data: s.map((r: any) => r.demand_mw) },
       ...(s.some((r: any) => r.price != null) ? [{ name: '电价', type: 'line' as const, step: 'end' as const, yAxisIndex: 1, showSymbol: false, data: s.map((r: any) => r.price) }] : []),
+      ...(hasCop ? [{ name: '热泵满负荷 COP', type: 'line' as const, yAxisIndex: 2, showSymbol: false, lineStyle: { type: 'dotted' as const }, data: s.map((r: any) => r.cop_full) }] : []),
     ],
+  }
+})
+const ganttOpt = computed<EChartsOption>(() => {
+  const r = res.optimize
+  const units: any[] = r?.units ?? []
+  const s: any[] = r?.schedule ?? []
+  if (!units.length || !s.length) return {}
+  const data: [number, number, number][] = []
+  units.forEach((u, yi) => s.forEach((row, xi) => {
+    const q = row[`${u.id}_q`] ?? 0
+    data.push([xi, yi, row[`${u.id}_on`] && q > 0.005 ? Math.max(1, Math.round((q / u.cap_mw) * 100)) : -1])
+  }))
+  return {
+    tooltip: { formatter: (p: any) => `${units[p.value[1]].name}<br/>${s[p.value[0]].t}：${p.value[2] < 0 ? '停机 / 无出力' : `运行，负荷率 ${p.value[2]}%`}` },
+    grid: { top: 10, bottom: 50, left: 110, right: 20 },
+    xAxis: { type: 'category', data: s.map((x) => x.t), splitArea: { show: true } },
+    yAxis: { type: 'category', data: units.map((u) => u.name), inverse: true },
+    visualMap: { type: 'piecewise', orient: 'horizontal', left: 'center', bottom: 0, itemWidth: 14, itemHeight: 10,
+      textStyle: { color: '#8a94a6' },
+      pieces: [{ max: -0.5, label: '停机 / 无出力', color: '#8a929c' }, { min: 0, max: 49.5, label: '<50%', color: '#9ec5f0' },
+        { min: 49.5, max: 79.5, label: '50–80%', color: '#4a90d9' }, { min: 79.5, label: '≥80%', color: '#1d5fa8' }] },
+    series: [{ type: 'heatmap', data, itemStyle: { borderColor: 'rgba(128,128,128,0.35)', borderWidth: 1 } }],
   }
 })
 const qyOpt = computed<EChartsOption>(() => {

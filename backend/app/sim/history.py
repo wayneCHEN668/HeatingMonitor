@@ -20,6 +20,7 @@ import pandas as pd
 
 from ..config import (ANOMALIES, CP, GAS_LHV_MJ, PRICE, SEASON_LAST, SEASON_THIS, SOURCES,
                       STATIONS, T_BALANCE, T_DESIGN_OUT, SourceCfg)
+from ..plant import boiler_eff, eboiler_eff, hp_cop
 from .physics import StationModel, build_station_model, interp_curve
 from .weather import outdoor_temp
 
@@ -132,7 +133,7 @@ def gen_source(src: SourceCfg, idx: pd.DatetimeIndex, tout: np.ndarray, ts1: np.
     elif src.kind == "gas":
         cap_each = 14.0
         part = heat / (np.ceil(np.maximum(heat, 0.1) / (cap_each * 0.92)) * cap_each)
-        eta = 0.93 - 0.06 * np.abs(part - 0.75)
+        eta = boiler_eff(part)                                  # 效率曲线见 dispatch_units.toml
         gas = df["heat_gj"].to_numpy() * 1000 / (eta * GAS_LHV_MJ)
         fuel_cost = gas * PRICE["gas"]
     else:  # 热泵 + 电极锅炉 + 蓄热罐
@@ -151,8 +152,8 @@ def gen_source(src: SourceCfg, idx: pd.DatetimeIndex, tout: np.ndarray, ts1: np.
                 s -= dis
                 eb = rest - dis
             hp_mw[i], eb_mw[i], dis_mw[i], soc[i] = hp, eb, dis, s / cap * 100
-        cop = 4.3 - 0.03 * (ts1 - 60)
-        prod_elec = hp_mw * 1000 / cop + eb_mw * 1000 / 0.99
+        cop = hp_cop(ts1, tout, hp_mw / HP_CAP)                 # COP 随供水温度、污水温度、负荷率变化
+        prod_elec = hp_mw * 1000 / cop + eb_mw * 1000 / eboiler_eff()
         fuel_cost = prod_elec * price
     elec = pump_kw + 40 + prod_elec
     water = np.clip(2.0 * (1 + rng.normal(0, 0.15, n)), 0, None)

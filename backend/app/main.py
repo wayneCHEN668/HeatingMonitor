@@ -32,6 +32,7 @@ from .config import CURVE_TOUT, LIMITS, METRICS, SOURCE_BY_ID, SOURCES, STATION_
 from .services.ai import AIService
 from .services.analytics import Analytics, name_of
 from .services.balance import BalanceError, BalanceService
+from .services.balance_room import RoomService
 from .services.breaker import BreakerError, CircuitBreaker
 from .services.control import ControlError, ControlService
 from .services.embedding import load_embedder
@@ -103,6 +104,7 @@ class State:
     breaker: CircuitBreaker
     ops: OpsService
     balance: BalanceService
+    room: RoomService
     service: ServiceDesk
     reports: ReportService
     dispatcher: Dispatcher
@@ -325,6 +327,7 @@ async def lifespan(app: FastAPI):
     S.balance = BalanceService(S.engine, S.ops.md, S.db, audit=S.control._audit, breaker=S.breaker,
                                simulated=S.source_mode == "sim",
                                default_speed=int(os.environ.get("HEATNET_BALANCE_SPEED", "60")))
+    S.room = RoomService(S.balance)
     S.clients = {}
     task = asyncio.create_task(ticker())
     threading.Thread(target=warmup, daemon=True).start()
@@ -2019,6 +2022,68 @@ def balance_record(sid: str, body: BalanceSnapshotBody, p: Principal = Depends(_
 def balance_apply(sid: str, snapshot_id: str, body: BalanceApplyBody, p: Principal = Depends(_balance_operate)):
     S.balance.apply_snapshot(see_station(p, sid), snapshot_id, p.label, body.force, body.speed)
     return env(S.balance.state(sid), "已套用稳态记录")
+
+
+class RoomReading(BaseModel):
+    unit_id: str
+    household: str
+    room_c: float
+
+
+class RoomSurveyBody(BaseModel):
+    readings: list[RoomReading]
+    note: str = ""
+
+
+class RoomSimulateBody(BaseModel):
+    households: int = 3
+    coverage: float = 1.0
+
+
+class RoomApplyBody(BaseModel):
+    survey_id: str | None = None
+    fraction: float = 0.6
+    unit_ids: list[str] | None = None
+
+
+@app.get("/api/balance/{sid}/room")
+def room_surveys(sid: str, p: Principal = Depends(_balance_view)):
+    return env(S.room.surveys(see_station(p, sid)))
+
+
+@app.get("/api/balance/{sid}/room/{survey_id}")
+def room_detail(sid: str, survey_id: str, p: Principal = Depends(_balance_view)):
+    return env(S.room.detail(see_station(p, sid), survey_id))
+
+
+@app.get("/api/balance/{sid}/room-suggestion")
+def room_suggestion(sid: str, survey_id: str | None = None, fraction: float = 0.6,
+                    p: Principal = Depends(_balance_view)):
+    return env(S.room.suggest(see_station(p, sid), survey_id, fraction))
+
+
+@app.post("/api/balance/{sid}/room")
+def room_add(sid: str, body: RoomSurveyBody, p: Principal = Depends(_balance_operate)):
+    survey_id = S.room.add(see_station(p, sid), p.label, [r.model_dump() for r in body.readings], body.note)
+    return env({"survey_id": survey_id}, f"已录入 {len(body.readings)} 条室温")
+
+
+@app.post("/api/balance/{sid}/room/simulate")
+def room_simulate(sid: str, body: RoomSimulateBody, p: Principal = Depends(_balance_operate)):
+    survey_id = S.room.simulate(see_station(p, sid), p.label, body.households, body.coverage)
+    return env({"survey_id": survey_id}, "已生成仿真抽样")
+
+
+@app.post("/api/balance/{sid}/room-apply")
+def room_apply(sid: str, body: RoomApplyBody, p: Principal = Depends(_balance_operate)):
+    r = S.room.apply(see_station(p, sid), p.label, body.survey_id, body.fraction, body.unit_ids)
+    return env(r, f"已修改 {r['n_changed']} 个单元的偏移")
+
+
+@app.delete("/api/balance/{sid}/room/{survey_id}")
+def room_delete(sid: str, survey_id: str, p: Principal = Depends(_balance_operate)):
+    S.room.delete(see_station(p, sid), p.label, survey_id)
+    return env(None, "已删除该批抽样")
 
 
 # ================================================================ 生产部署：由后端直接托管前端构建产物（frontend/dist）

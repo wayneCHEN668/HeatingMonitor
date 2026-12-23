@@ -70,6 +70,7 @@ export interface PendingAction {
 }
 
 export interface BalanceState {
+  suggest_worst: { unit_id: string; name: string; current: string; gap_c: number } | null
   station_id: string
   name: string
   simulated: boolean
@@ -132,6 +133,7 @@ export interface BalanceHistory {
     worst: boolean
     abnormal: boolean
     participate: boolean
+    offset: number[]
     tr: (number | null)[]
     valve: (number | null)[]
   }[]

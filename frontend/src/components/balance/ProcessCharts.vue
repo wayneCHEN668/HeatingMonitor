@@ -2,6 +2,10 @@
   <div class="panel">
     <div class="panel-title">
       回温收敛过程
+      <el-radio-group v-if="hasOffsets" v-model="adjusted" size="small" aria-label="回温口径">
+        <el-radio-button :value="true">扣除偏移</el-radio-button>
+        <el-radio-button :value="false">原始回温</el-radio-button>
+      </el-radio-group>
       <span class="sub">每条灰线是一个单元；白色虚线为均值，绿色点线为均值 ±{{ target }}℃{{ hidden.length ? `；未绘制异常单元：${hidden.join('、')}` : '' }}</span>
     </div>
     <EChart :option="trendOption" height="300px" not-merge />
@@ -67,6 +71,10 @@ const STATE_TEXT: Record<string, string> = {
   skipped: '供温突变，未调节',
 }
 
+// 有偏移时，原始回温本来就应当散开；扣除当时生效的偏移后才看得出是否收敛
+const hasOffsets = computed(() => props.history.units.some((u) => u.offset.some((o) => o)))
+const adjusted = ref(true)
+
 const observeEnd = computed(() => hours(props.history.run?.observe_min ?? 0))
 const elapsed = computed(() => hours(props.history.t[props.history.t.length - 1] ?? 0))
 const hidden = computed(() => props.history.units.filter((u) => u.abnormal).map((u) => shortName(u.unit_id)))
@@ -108,7 +116,7 @@ const trendOption = computed<EChartsOption>(() => {
         itemStyle: { color: sel ? COLOR.cold : u.worst ? COLOR.worst : COLOR.other },
         z: u.worst || sel ? 4 : 2,
         endLabel: { show: u.worst || sel, formatter: `${u.worst ? '★ ' : ''}${shortName(u.unit_id)}`, color: '#dbe5f4' },
-        data: points(u.tr),
+        data: points(adjusted.value ? u.tr.map((v, i) => (v == null ? null : Math.round((v - u.offset[i]) * 100) / 100)) : u.tr),
       }
     }),
     { name: '均值', type: 'line', symbol: 'none', z: 5, lineStyle: { width: 2.5, color: COLOR.mean, type: 'dashed' },
@@ -123,7 +131,7 @@ const trendOption = computed<EChartsOption>(() => {
         const x = (Array.isArray(ps) ? ps[0] : ps).axisValue as number
         let i = 0
         h.t.forEach((t, k) => { if (Math.abs(hours(t) - x) < Math.abs(hours(h.t[i]) - x)) i = k })
-        const vals = shown.map((u) => ({ u, v: u.tr[i] })).filter((a) => a.v != null) as { u: (typeof shown)[number]; v: number }[]
+        const vals = shown.map((u) => ({ u, v: u.tr[i] == null ? null : u.tr[i]! - (adjusted.value ? u.offset[i] : 0) })).filter((a) => a.v != null) as { u: (typeof shown)[number]; v: number }[]
         if (!vals.length) return ''
         vals.sort((a, b) => a.v - b.v)
         const lo = vals[0], hi = vals[vals.length - 1]

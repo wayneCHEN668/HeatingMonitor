@@ -24,6 +24,7 @@ from .balance_algo import (FREEZE_TOUT, FREEZE_TR, RANGES, STABLE_HYSTERESIS, Se
 
 SAMPLE_MIN = 5              # 热量表采样间隔（仿真分钟）
 AVG_WINDOW_MIN = 10         # 控制取值：最近这段时间采样的均值
+WORST_MARGIN_C = 1.5         # 全开单元比最不利点低出这么多时，提示改选
 WORST_WINDOW_MIN = 30       # 选最不利点：观察期末这段时间的均值
 SIMILAR_PCT = 10.0          # “流量相近”的相对差
 MIN_VALID_RATIO = 0.6       # 有效单元低于参与单元的这一比例即暂停
@@ -451,15 +452,38 @@ class BalanceService:
             if run:
                 run["prev_dev"].pop(unit_id, None)
                 run["ok_streak"] = 0
-                if (u["participate"], u["offset_c"]) != previous:    # 目标变了：稳态保持会让新目标永远不生效
-                    if run["status"] == "stable":
-                        run["status"] = "adjusting"
-                    elif run.get("resume_status") == "stable":
-                        run["resume_status"] = "adjusting"
+                if (u["participate"], u["offset_c"]) != previous:
+                    self._leave_stable(run)
                 self._save_run(run)
             self.audit("balance_unit", user, sid, {"unit_id": unit_id, "participate": participate,
                                                    "offset_c": offset_c, "valve_pct": valve_pct}, "ok")
             return u
+
+    @staticmethod
+    def _leave_stable(run: dict):
+        """单元目标变了：稳态保持会让新目标永远不生效，退回调节。"""
+        if run["status"] == "stable":
+            run["status"] = "adjusting"
+        elif run.get("resume_status") == "stable":
+            run["resume_status"] = "adjusting"
+
+    def set_offsets(self, sid: str, offsets: dict[str, float], user: str):
+        """批量修改偏移（室温修正用；审计由调用方记一条汇总）。"""
+        with self.lock:
+            sid = self._station(sid)
+            changed = {k: round(float(v), 1) for k, v in offsets.items()
+                       if k in self.units[sid] and round(float(v), 1) != self.units[sid][k]["offset_c"]}
+            if not changed:
+                return
+            for uid, value in changed.items():
+                self.units[sid][uid]["offset_c"] = value
+                self._save_unit(sid, uid, user)
+            run = self.runs.get(sid)
+            if run:
+                self._expire_pending(run)
+                run.update(ok_streak=0, prev_dev={})
+                self._leave_stable(run)
+                self._save_run(run)
 
     # ================================================================ 周期调节
     def _finish_observation(self, run: dict):
@@ -479,6 +503,19 @@ class BalanceService:
                    initial_room_std_c=self._room_std(sid))
         self._write(sid, run["worst_unit_id"], 100.0, "system")
         self._cycle(run)
+
+    def _stale_worst(self, sid: str, worst: str | None, adjusted: dict[str, float]) -> dict | None:
+        """有单元已全开仍明显低于最不利点时，锚点可能选错了（常见于改过偏移之后）：
+        锚点固定全开关不下来，那个单元又追不上，会一直达不到稳态。只提示，是否改选由人决定。"""
+        if worst not in adjusted:
+            return None
+        meta = self.units[sid]
+        low = [k for k in adjusted if meta[k]["valve_pct"] >= 99.5 and adjusted[k] < adjusted[worst] - WORST_MARGIN_C]
+        if not low:
+            return None
+        k = min(low, key=adjusted.get)
+        return {"unit_id": k, "name": meta[k]["name"], "current": meta[worst]["name"],
+                "gap_c": _round(adjusted[worst] - adjusted[k], 1)}
 
     def _room_std(self, sid: str) -> float | None:
         """仿真室温的离散度（现场单元没有室温测点，仅用于演示评估）。"""
@@ -586,9 +623,9 @@ class BalanceService:
         if frozen:
             note = f"冻结风险：{'、'.join(frozen)} 回温过低，请现场检查" + (f"；{note}" if note else "")
         if not note:                                    # 全开仍明显低于最不利点的单元：提示人工改选
-            low = [k for k in adjusted if self.units[sid][k]["valve_pct"] >= 99.5 and adjusted[k] < adjusted[worst] - 1.5]
-            if low:
-                note = f"{self.units[sid][min(low, key=adjusted.get)]['name']} 全开仍比最不利点低 1.5℃ 以上，建议核查或改选"
+            stale = self._stale_worst(sid, worst, adjusted)
+            if stale:
+                note = f"{stale['name']} 全开仍比最不利点低 {WORST_MARGIN_C}℃ 以上，建议核查或改选"
         self.db.upsert(balance_cycles, {
             "run_id": run["run_id"], "cycle_no": run["cycle_no"], "t_min": run["elapsed_min"], "ts": self._ts(run),
             "phase": run["status"], "n_valid": len(adjusted),
@@ -806,6 +843,8 @@ class BalanceService:
                             "room_std_sim_c": self._room_std(sid), "worst": worst and
                             {"unit_id": worst["unit_id"], "name": worst["name"], "tr_c": worst["tr_c"]}},
                 "last_cycle": last_cycle,
+                "suggest_worst": (self._stale_worst(sid, worst and worst["unit_id"], adjusted)
+                                  if run and run["status"] in ("adjusting", "stable") else None),
                 "pending": ([{**a, "name": self.units[sid][k]["name"]} for k, a in last_actions.items()
                              if a["status"] == "proposed"] if run and run.get("pending_cycle") else [])}
 
@@ -851,18 +890,37 @@ class BalanceService:
                 return bool(r) and not check_reading(r["quality"] == "good", r["tg_c"], r["tr_c"], r["flow_tph"],
                                                      net.units[uid].design_flow)
 
-            stats = [statistics({uid: at[(x, uid)]["tr_c"] - self.units[sid][uid]["offset_c"] for uid in names
+            # 偏移会中途修改（室温修正），历史必须按当时生效的值计算：取自各周期的动作记录
+            logged = self.db.rows(balance_actions.select().where(balance_actions.c.run_id == rid)
+                                  .order_by(balance_actions.c.cycle_no))
+            past: dict[str, list[tuple[int, float]]] = {}
+            for a in logged:
+                past.setdefault(a["unit_id"], []).append((a["t_min"], a["offset_c"]))
+
+            def offsets_over_time(uid: str) -> list[float]:
+                steps = past.get(uid)
+                if not steps:                                    # 观察期内或不参与的单元：没有记录，用当前值
+                    return [self.units[sid][uid]["offset_c"]] * len(t)
+                out, i = [], 0
+                for x in t:
+                    while i + 1 < len(steps) and steps[i + 1][0] <= x:
+                        i += 1
+                    out.append(steps[i][1])
+                return out
+
+            offs = {uid: offsets_over_time(uid) for uid in names}
+            stats = [statistics({uid: at[(x, uid)]["tr_c"] - offs[uid][i] for uid in names
                                  if self.units[sid][uid]["participate"] and usable(at.get((x, uid)), uid)})
-                     for x in t]
+                     for i, x in enumerate(t)]
             bad = {uid for uid in names if t and not usable(at.get((t[-1], uid)), uid)}      # 最新读数异常的单元
             units = [{"unit_id": uid, "name": names[uid], "worst": uid == run.get("worst_unit_id"), "abnormal": uid in bad,
-                      "participate": self.units[sid][uid]["participate"],
+                      "participate": self.units[sid][uid]["participate"], "offset": offs[uid],
                       "tr": [(at.get((x, uid)) or {}).get("tr_c") for x in t],
                       "valve": [(at.get((x, uid)) or {}).get("valve_pct") for x in t]} for uid in names]
             cycles = self.db.rows(balance_cycles.select().where(balance_cycles.c.run_id == rid)
                                   .order_by(balance_cycles.c.cycle_no))
             actions: dict[int, dict] = {}
-            for a in self.db.rows(balance_actions.select().where(balance_actions.c.run_id == rid)):
+            for a in logged:
                 actions.setdefault(a["cycle_no"], {})[a["unit_id"]] = {
                     k: a[k] for k in ("tr_c", "dev_c", "valve_from", "valve_to", "action", "reason", "status")}
             for c in cycles:

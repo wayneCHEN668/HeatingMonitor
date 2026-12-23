@@ -216,6 +216,26 @@ balance_snapshot_units = Table(
     Column("valve_pct", Float), Column("flow_tph", Float), Column("tr_c", Float), Column("offset_c", Float),
     Column("participate", Boolean))
 
+balance_room_surveys = Table(
+    "balance_room_surveys", metadata,
+    Column("survey_id", String(32), primary_key=True), Column("station_id", String(16), nullable=False, index=True),
+    Column("created_at", String(32)), Column("created_by", String(32)), Column("ts2_c", Float), Column("tout_c", Float),
+    Column("run_id", String(32)), Column("elapsed_min", Integer), Column("run_status", String(12)),
+    Column("stable_min", Integer), Column("source", String(12)), Column("note", String(128)))
+balance_room_units = Table(           # 抽样时刻各单元工况
+    "balance_room_units", metadata,
+    Column("survey_id", String(32), primary_key=True), Column("unit_id", String(32), primary_key=True),
+    Column("tg_c", Float), Column("tr_c", Float), Column("valve_pct", Float), Column("offset_c", Float),
+    Column("participate", Boolean), Column("quality", String(64)))
+balance_room_readings = Table(
+    "balance_room_readings", metadata,
+    Column("survey_id", String(32), primary_key=True), Column("unit_id", String(32), primary_key=True),
+    Column("household", String(16), primary_key=True), Column("room_c", Float))
+balance_unit_signatures = Table(      # 单元热特征 r = UA/L，换天气时据此换算偏移
+    "balance_unit_signatures", metadata,
+    Column("unit_id", String(32), primary_key=True), Column("station_id", String(16), nullable=False, index=True),
+    Column("r", Float), Column("n_households", Integer), Column("survey_id", String(32)), Column("updated_at", DateTime))
+
 DOC_TABLES = {t.name: t for t in (agent_tokens, drafts, commands, gateway_commands, workorders, handoffs,
                                   service_requests, notices, reports, viz, balance_runs)}
 

@@ -81,6 +81,12 @@
             :sub="run?.initial_room_std_c != null ? `全开时 ${run.initial_room_std_c.toFixed(2)}℃` : '现场无此测点'" />
         </div>
 
+        <el-alert v-if="state.suggest_worst" type="warning" :closable="false" show-icon class="stale-worst"
+          :title="`${state.suggest_worst.name} 全开仍比最不利点 ${state.suggest_worst.current} 低 ${state.suggest_worst.gap_c}℃（扣除偏移后）`">
+          最不利点固定全开、不会关小，可能一直达不到稳态。请先现场核查该单元，确认无故障后改选它。
+          <el-button v-if="canOperate" size="small" type="warning" :loading="busy" @click="reselect">改选为最不利点</el-button>
+        </el-alert>
+
         <div v-if="state.pending.length" class="panel pending">
           <div class="panel-title">
             第 {{ run?.pending_cycle }} 周期调节建议（{{ state.pending.length }} 个单元）
@@ -112,6 +118,10 @@
             <UnitTable :units="state.units" :can-operate="canOperate" :running="!!run" :simulated="state.simulated"
               :deadband="state.settings.deadband_c" :selected="selected" @patch="patchUnit" @worst="(u: string) => act('worst', { unit_id: u })"
               @select="(u: string) => (selected = selected === u ? '' : u)" />
+          </el-tab-pane>
+          <el-tab-pane label="室温与偏移" name="room" lazy>
+            <RoomPanel :key="sid" :sid="sid" :units="state.units" :can-operate="canOperate" :simulated="state.simulated"
+              :can-advance="!!run && state.status !== 'paused'" :stamp="roomStamp" @changed="refresh" @advance="act('advance', { minutes: 1440 })" />
           </el-tab-pane>
           <el-tab-pane label="记录与复用" name="records">
             <Records :snapshots="snapshots" :actions="actions" :runs="runs" :can-operate="canOperate"
@@ -150,6 +160,7 @@ import EmptyState from '@/components/EmptyState.vue'
 import ProcessCharts from '@/components/balance/ProcessCharts.vue'
 import UnitTable from '@/components/balance/UnitTable.vue'
 import Records from '@/components/balance/Records.vue'
+import RoomPanel from '@/components/balance/RoomPanel.vue'
 import {
   STATUS_TAG, STATUS_TEXT, duration, shortName,
   type BalanceHistory, type BalanceRun, type BalanceSettings, type BalanceState, type Snapshot, type StationOverview,
@@ -175,6 +186,11 @@ const busy = ref(false)
 
 const run = computed(() => state.value?.run ?? null)
 const fmt = (v: number | null | undefined, d: number) => (v == null ? '—' : v.toFixed(d))
+const roomStamp = computed(() => {
+  const s = state.value
+  return `${s?.status}|${s?.run?.cycle_no}|${s?.units.map((u) => u.offset_c).join()}`
+})
+const refresh = () => guard(async () => { historyKey = ''; await loadState(); await loadOverview() })
 
 // ---------------------------------------------------------------- 步骤条
 const step = computed(() => {
@@ -325,6 +341,7 @@ async function mutate(fn: () => Promise<{ data: BalanceState; summary: string }>
 const url = (path: string) => `/api/balance/${sid.value}/${path}`
 const act = (path: string, body?: unknown) => mutate(() => api.post<BalanceState>(url(path), body))
 const patchUnit = (unitId: string, body: object) => mutate(() => api.patch<BalanceState>(url(`units/${unitId}`), body))
+const reselect = () => act('worst', { unit_id: state.value!.suggest_worst!.unit_id })
 const confirm = (ok: boolean) => act(`cycles/${run.value!.pending_cycle}/confirm`, { apply: ok })
 
 async function start() {
@@ -436,6 +453,7 @@ onBeforeUnmount(() => {
 .viewing { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
 .viewing .el-alert { flex: 1; }
 .pending { border-color: var(--warn); }
+.stale-worst .el-button { margin-left: 8px; }
 .hint { font-size: 12px; color: var(--muted); width: 100%; line-height: 1.5; margin-top: 2px; }
 :deep(.el-tab-pane) > .panel + .panel { margin-top: 12px; }
 </style>

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import math
+import threading
 import time
 from datetime import datetime, timedelta
 
@@ -73,6 +74,8 @@ class Engine:
         self.snapshot: dict = {}
         # 外部报警来源（如熔断、网关上报的设备事件）：返回 [(级别, 代码, 对象 ID, 对象名, 内容)]
         self.alarm_hooks: list = []
+        # 推进与报警读改写互斥：定时任务在事件循环线程，接口在线程池里
+        self.lock = threading.RLock()
         self._load_alarm_log()
         self.tick(0.0)
 
@@ -147,6 +150,18 @@ class Engine:
 
     # ------------------------------------------------------------------
     def tick(self, dt: float):
+        """推进一步。同一时刻只允许一个线程推进；子类重写 _tick。"""
+        with self.lock:
+            self._tick(dt)
+
+    def _publish(self, snapshot: dict):
+        """判定报警、补齐字段后再一次性发布：其他线程读 self.snapshot 时看到的总是完整的一份。"""
+        self._eval_alarms(snapshot)
+        snapshot["alarms"] = self.active_alarms()
+        snapshot["today"] = self.today_totals()
+        self.snapshot = snapshot
+
+    def _tick(self, dt: float):
         self.t = time.time()
         now = now_local()
         if now.replace(minute=0, second=0, microsecond=0) > self.hour:
@@ -225,7 +240,7 @@ class Engine:
 
         sources = {src.id: self._source_snapshot(src, by_src[src.id], tout, dt, now, price) for src in SOURCES}
         net_heat = sum(s["heat_mw"] for s in sources.values())
-        self.snapshot = {
+        self._publish({
             "ts": now.isoformat(timespec="seconds"), "tout": tout, "stations": stations, "sources": sources,
             "network": {
                 "heat_mw": net_heat,
@@ -237,10 +252,7 @@ class Engine:
                 "area": sum(c.area for c in STATIONS),
                 "elec_price": price,
             },
-        }
-        self._eval_alarms()
-        self.snapshot["alarms"] = self.active_alarms()
-        self.snapshot["today"] = self.today_totals()
+        })
 
     def _source_snapshot(self, src, recs, tout, dt, now, price):
         g = sum(r["g1"] for r in recs)
@@ -387,8 +399,7 @@ class Engine:
         return {"network": net, "objects": per}
 
     # ------------------------------------------------------------------
-    def _raise(self, key, obj_id, obj_name, level, code, msg, value=None):
-        now = self.snapshot["ts"]
+    def _raise(self, now, key, obj_id, obj_name, level, code, msg, value=None):
         a = self.alarms.get(key)
         if a is None:
             a = {"id": key, "object_id": obj_id, "object_name": obj_name, "level": level, "code": code,
@@ -400,10 +411,11 @@ class Engine:
             del self.alarm_log[self.ALARM_LOG_KEEP:]
         a.update({"last_ts": now, "value": value, "message": msg, "level": level})
 
-    def _eval_alarms(self):
+    def _eval_alarms(self, snapshot: dict):
         seen = set()
         lim = LIMITS
-        for sid, r in self.snapshot["stations"].items():
+        now = snapshot["ts"]
+        for sid, r in snapshot["stations"].items():
             cfg = self.st[sid].model.cfg
             checks = []
             if not r["online"]:
@@ -429,37 +441,39 @@ class Engine:
             for level, code, msg, val in checks:
                 key = f"{sid}-{code}"
                 seen.add(key)
-                self._raise(key, sid, r["name"], level, code, msg, val)
-        for hid, r in self.snapshot["sources"].items():
+                self._raise(now, key, sid, r["name"], level, code, msg, val)
+        for hid, r in snapshot["sources"].items():
             if r["load_pct"] > 90:
                 key = f"{hid}-OVERLOAD"
                 seen.add(key)
-                self._raise(key, hid, r["name"], 2, "OVERLOAD", f"热源负荷率 {r['load_pct']:.0f}%，接近满负荷", r["load_pct"])
+                self._raise(now, key, hid, r["name"], 2, "OVERLOAD", f"热源负荷率 {r['load_pct']:.0f}%，接近满负荷", r["load_pct"])
             if r["kind"] == "heatpump" and r.get("tank_soc", 100) < 8:
                 key = f"{hid}-TANK_LOW"
                 seen.add(key)
-                self._raise(key, hid, r["name"], 3, "TANK_LOW", "蓄热罐蓄热量低", r["tank_soc"])
+                self._raise(now, key, hid, r["name"], 3, "TANK_LOW", "蓄热罐蓄热量低", r["tank_soc"])
         for hook in self.alarm_hooks:
             for level, code, oid, name, msg in hook():
                 key = f"{oid}-{code}"
                 seen.add(key)
-                self._raise(key, oid, name, level, code, msg, None)
+                self._raise(now, key, oid, name, level, code, msg, None)
         for key in list(self.alarms):
             if key not in seen:
                 a = self.alarms.pop(key)
                 for log in self.alarm_log:
                     if log["id"] == key and log.get("active"):
-                        log.update({"active": False, "cleared_ts": self.snapshot["ts"]})
+                        log.update({"active": False, "cleared_ts": now})
                         self._log_update(log)
                         break
 
     def active_alarms(self):
-        return sorted(self.alarms.values(), key=lambda a: (a["level"], a["first_ts"]))
+        with self.lock:
+            return sorted(self.alarms.values(), key=lambda a: (a["level"], a["first_ts"]))
 
     def ack(self, alarm_id: str, user: str):
-        a = self.alarms.get(alarm_id)
-        if not a:
-            return False
-        a["acked"] = True
-        a["acked_by"] = user
-        return True
+        with self.lock:
+            a = self.alarms.get(alarm_id)
+            if not a:
+                return False
+            a["acked"] = True
+            a["acked_by"] = user
+            return True

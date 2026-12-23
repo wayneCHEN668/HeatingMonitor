@@ -53,7 +53,7 @@ class ScadaEngine(Engine):
         return bool(x and x["q"] in GOOD and now - x["rx"] < STALE_S)
 
     # ---------- 推进 ----------
-    def tick(self, dt: float):
+    def _tick(self, dt: float):
         self.t = time.time()
         now = now_local()
         if now.replace(minute=0, second=0, microsecond=0) > self.hour:
@@ -117,7 +117,7 @@ class ScadaEngine(Engine):
             stations[sid] = rec
             by_src[cfg.source_id].append(rec)
         sources = {src.id: self._source_rec(src, by_src[src.id], tout, dt, price) for src in SOURCES}
-        self.snapshot = {
+        self._publish({
             "ts": now.isoformat(timespec="seconds"), "tout": tout, "stations": stations, "sources": sources,
             "network": {
                 "heat_mw": sum(x["heat_mw"] for x in sources.values()),
@@ -128,10 +128,7 @@ class ScadaEngine(Engine):
                 "area": sum(c.area for c in (st.model.cfg for st in self.st.values())), "elec_price": price,
             },
             "source_mode": "scada",
-        }
-        self._eval_alarms()
-        self.snapshot["alarms"] = self.active_alarms()
-        self.snapshot["today"] = self.today_totals()
+        })
 
     def _fallback(self, sid, s, tout):
         cfg = s.model.cfg

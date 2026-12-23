@@ -3,11 +3,12 @@
 默认 SQLite（文件在 HEATNET_DATA_DIR/heatnet.db，零配置即可运行）；生产环境用 PostgreSQL：
     HEATNET_DB_URL=postgresql+psycopg://user:pass@host:5432/heatnet
 
-表分四类：
+表分五类：
   · 台账（asset_*、gateways、points）：热源、热力站、设备、楼栋、住户、维修人员、采集网关与点表；
   · 时序（ts_*）：热力站/热源逐时宽表（统计、AI、报告都基于它），以及网关上报的原始采样（短期保留）；
   · 运行（users、agent_tokens、drafts、commands、audit_log、alarm_log、breaker_*、gateway_commands）；
-  · 业务（workorders、handoffs、service_requests、notices、reports、viz）。
+  · 业务（workorders、handoffs、service_requests、notices、reports、viz）；
+  · 二网平衡（balance_*：单元配置、参数、运行、采样、周期、动作、稳态记录）。
 业务记录采用“关键列 + data JSON”的形式：关键列用于查询和索引，data 保存完整记录，便于字段演进。
 各服务启动时从库中载入、运行中写透（write-through），进程重启不丢状态。
 """
@@ -165,8 +166,58 @@ reports = _doc("reports", "report_id", Column("type", String(16)), Column("scope
 viz = _doc("viz", "viz_id", Column("owner", String(32), index=True), Column("mode", String(8)),
            Column("pinned", Boolean), Column("created_at", String(32)))
 
+# ---------------------------------------------------------------- 二网平衡（docs/二网平衡设计.md 第 5 节）
+balance_units = Table(
+    "balance_units", metadata,
+    Column("unit_id", String(32), primary_key=True), Column("station_id", String(16), nullable=False, index=True),
+    Column("building_id", String(24), nullable=False), Column("unit_no", Integer), Column("name", String(64)),
+    Column("area_m2", Float), Column("households", Integer), Column("meter_id", String(40)), Column("valve_id", String(40)),
+    Column("participate", Boolean, nullable=False), Column("offset_c", Float, nullable=False),
+    Column("valve_pct", Float, nullable=False), Column("updated_at", DateTime), Column("updated_by", String(32)))
+balance_settings = Table(
+    "balance_settings", metadata,
+    Column("station_id", String(16), primary_key=True), Column("interval_min", Integer), Column("observe_h", Float),
+    Column("std_target_c", Float), Column("deadband_c", Float), Column("gain_pct_per_c", Float),
+    Column("max_step_pct", Float), Column("min_open_pct", Float), Column("stable_cycles", Integer),
+    Column("mode", String(12)), Column("updated_at", DateTime), Column("updated_by", String(32)))
+balance_runs = _doc("balance_runs", "run_id", Column("station_id", String(16)), Column("status", String(12)),
+                    Column("started_at", String(32)), Column("ended_at", String(32)), Column("elapsed_min", Integer),
+                    Column("cycle_no", Integer), Column("worst_unit_id", String(32)),
+                    indexes=[("station_id",), ("status",)])
+balance_samples = Table(
+    "balance_samples", metadata,
+    Column("run_id", String(32), primary_key=True), Column("t_min", Integer, primary_key=True),
+    Column("unit_id", String(32), primary_key=True), Column("station_id", String(16)), Column("ts", DateTime, index=True),
+    Column("tg_c", Float), Column("tr_c", Float), Column("flow_tph", Float), Column("heat_kw", Float),
+    Column("valve_pct", Float), Column("quality", String(10)))
+balance_cycles = Table(
+    "balance_cycles", metadata,
+    Column("run_id", String(32), primary_key=True), Column("cycle_no", Integer, primary_key=True),
+    Column("t_min", Integer), Column("ts", DateTime), Column("phase", String(12)), Column("n_valid", Integer),
+    Column("n_excluded", Integer), Column("mean_c", Float), Column("std_c", Float), Column("max_dev_c", Float),
+    Column("total_flow_tph", Float), Column("ts2_c", Float), Column("tout_c", Float), Column("n_open", Integer),
+    Column("n_close", Integer), Column("state", String(10)), Column("note", String(255)))
+balance_actions = Table(
+    "balance_actions", metadata,
+    Column("run_id", String(32), primary_key=True), Column("cycle_no", Integer, primary_key=True),
+    Column("unit_id", String(32), primary_key=True), Column("t_min", Integer), Column("tr_c", Float),
+    Column("offset_c", Float), Column("dev_c", Float), Column("valve_from", Float), Column("valve_to", Float),
+    Column("flow_tph", Float), Column("action", String(10)), Column("reason", String(128)), Column("status", String(10)))
+balance_snapshots = Table(
+    "balance_snapshots", metadata,
+    Column("snapshot_id", String(32), primary_key=True), Column("station_id", String(16), nullable=False, index=True),
+    Column("run_id", String(32)), Column("created_at", String(32)), Column("created_by", String(32)),
+    Column("total_flow_tph", Float), Column("open_flow_tph", Float), Column("ts2_c", Float), Column("tout_c", Float),
+    Column("pump_freq", Float), Column("std_c", Float), Column("worst_unit_id", String(32)),
+    Column("interval_min", Integer), Column("note", String(128)))
+balance_snapshot_units = Table(
+    "balance_snapshot_units", metadata,
+    Column("snapshot_id", String(32), primary_key=True), Column("unit_id", String(32), primary_key=True),
+    Column("valve_pct", Float), Column("flow_tph", Float), Column("tr_c", Float), Column("offset_c", Float),
+    Column("participate", Boolean))
+
 DOC_TABLES = {t.name: t for t in (agent_tokens, drafts, commands, gateway_commands, workorders, handoffs,
-                                  service_requests, notices, reports, viz)}
+                                  service_requests, notices, reports, viz, balance_runs)}
 
 
 def utcnow() -> datetime:

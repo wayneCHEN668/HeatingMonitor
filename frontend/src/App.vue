@@ -92,7 +92,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Bell, Connection, DataAnalysis, DataBoard, Document, Grid, Headset, Key, MagicStick, OfficeBuilding, Operation, QuestionFilled, Reading, SetUp, Sunny, TrendCharts, User, UserFilled } from '@element-plus/icons-vue'
+import { Bell, Connection, DataAnalysis, DataBoard, Document, Grid, Headset, Key, MagicStick, Odometer, OfficeBuilding, Operation, QuestionFilled, Reading, SetUp, Sunny, TrendCharts, User, UserFilled } from '@element-plus/icons-vue'
 import GuideTour from './components/GuideTour.vue'
 import { api, getData } from './api/http'
 import { menus } from './router'
@@ -100,7 +100,7 @@ import { useAuth } from './stores/auth'
 import { useRealtime } from './stores/realtime'
 import { fmt } from './utils/format'
 
-const icons: Record<string, any> = { DataAnalysis, Connection, User, DataBoard, Grid, Sunny, OfficeBuilding, TrendCharts, MagicStick, Operation, Bell, SetUp, Headset, Document, Key, Reading }
+const icons: Record<string, any> = { DataAnalysis, Connection, User, DataBoard, Grid, Sunny, OfficeBuilding, TrendCharts, MagicStick, Operation, Bell, SetUp, Headset, Document, Key, Reading, Odometer }
 const rt = useRealtime()
 const auth = useAuth()
 const route = useRoute()

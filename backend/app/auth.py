@@ -38,6 +38,7 @@ PERMISSIONS: dict[str, str] = {
     "control:draft": "草拟调控指令、安全校验、提交审批",
     "control:execute": "凭令牌下发指令、回滚",
     "control:approve": "批准或驳回调控请求（签发令牌）",
+    "balance:operate": "启停二网平衡、调整参数与单元配置、下发单元阀门",
     "audit:read": "查看审计日志",
     "agent:delegate": "为智能体签发委托令牌",
     "kb:read": "检索知识库（规程、手册、案例）",
@@ -64,10 +65,11 @@ _VIEW = {"monitor:read", "analytics:read", "ai:read", "kb:read"}
 ROLES: dict[str, tuple[str, frozenset[str]]] = {
     "admin": ("系统管理员", _ALL),
     "chief": ("值班调度长", frozenset(_VIEW | {"alarm:ack", "control:draft", "control:execute", "control:approve",
-                                              "audit:read", "agent:delegate", "kb:write", "kb:review",
+                                              "balance:operate", "audit:read", "agent:delegate", "kb:write", "kb:review",
                                               "ops:read", "ops:write", "service:read",
                                               "report:read", "report:write", "report:review"})),
-    "dispatcher": ("调度员", frozenset(_VIEW | {"alarm:ack", "control:draft", "control:execute", "agent:delegate",
+    "dispatcher": ("调度员", frozenset(_VIEW | {"alarm:ack", "control:draft", "control:execute", "balance:operate",
+                                            "agent:delegate",
                                             "kb:write", "ops:read", "ops:write", "service:read", "report:read",
                                             "report:write"})),
     "manager": ("经营管理", frozenset(_VIEW | {"agent:delegate", "ops:read", "service:read", "report:read", "report:write"})),
@@ -92,7 +94,8 @@ AGENT_PROFILES: dict[str, tuple[str, frozenset[str]]] = {
 }
 # 任何智能体都不能批准调控、不能审核案例、不能管理知识库文档、不能看用户完整个人信息
 assert all(not p & {"control:approve", "kb:review", "kb:manage", "customer:pii", "report:review", "audit:read",
-                    "user:manage", "gateway:manage", "ingest:write"} for _, p in AGENT_PROFILES.values())
+                    "user:manage", "gateway:manage", "ingest:write",
+                    "balance:operate"} for _, p in AGENT_PROFILES.values())
 # 采集网关的写入权限不属于任何人工角色
 assert all(not p & GATEWAY_ONLY for _, p in ROLES.values())
 

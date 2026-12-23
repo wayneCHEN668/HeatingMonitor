@@ -90,6 +90,7 @@
 | 热源监控 | `/sources`、`/sources/:id` | 多热源同页；三种工艺图（热电联产首站、燃气锅炉房、热泵能源站含蓄热罐）；所带热力站；负荷预测 |
 | 热力站监控 | `/stations`、`/stations/:id` | 多站同页（卡片/表格）；一次侧调节阀—板换—二次循环泵—补水—楼栋全流程工艺图；**远程控制**：气候补偿曲线（拖拽编辑、载入 AI 推荐）、阀门开度、控制模式与定供温、循环泵频率 |
 | 调控与审计 | `/commands` | 五步调控链路（草拟→安全校验→审批签发令牌→下发→效果跟踪/回滚）；待审批；指令记录与回滚；审计日志（含智能体工具调用）；**按管网熔断**（回滚过多或数据缺失时降为 L1） |
+| 二网平衡 | `/balance` | 二次侧水力平衡：单元热量表 + 平衡阀。全开观察 1–3 小时 → 选最不利点（固定全开） → 按 10–60 分钟间隔依据回温均值调阀 → 稳态（回温标准差 ≤1.5℃）；单元可不参与或设偏移；自动执行 / 建议模式；收敛曲线、周期回放、热力图；稳态开度记录，流量相近时一键套用。**单元数据与阀门为仿真**（[设计](docs/二网平衡设计.md)） |
 | 报警中心 | `/alarms` | 活动报警确认、报警历史、知识库处置建议、沉淀为案例 |
 | 接入管理 | `/integration` | 采集网关在线状态/心跳/完整率、签发网关令牌（只显示一次）、推送/拉取下发方式；标准点表（现场地址、系数、量程、最新值、原始采样曲线）；网关指令与回读回执；**点位映射助手**（粘贴现场点表 → 自动匹配建议 → 人工确认写入）；**数据质量体检** |
 
@@ -153,6 +154,7 @@
 | 方面 | 现状 | 需要做的 |
 |---|---|---|
 | 现场对接 | 平台侧接口、点表、签名下发、回读确认、网关管理已实现，并用网关模拟器验证 | 与 SCADA/网关厂商按对接指南联调；先只读影子运行，再少量站点 L1 开放控制 |
+| 二网平衡现场对接 | 单元热量表与平衡阀只有仿真实现，SCADA 模式下该功能关闭 | 实现 `UnitBus`，网关点表增加单元级点位与阀位指令回执 |
 | 时序数据 | 逐时宽表 + 原始采样表在关系库中（原始采样默认保留 7 天） | 站点规模大或秒级数据长期保存时改用 TimescaleDB / TDengine |
 | 身份认证 | 本地账号（数据库），可修改密码、管理用户 | 企业统一身份认证（LDAP / OAuth2 / OIDC），角色和数据范围由组织架构同步 |
 | 密钥 | 令牌签名密钥与指令签名私钥保存在数据目录（权限 600），也可用 `HEATNET_SECRET` 指定 | KMS / HSM 托管、定期轮换 |
@@ -264,6 +266,7 @@ cd frontend && npm run build            # 含类型检查（vue-tsc）
 | `HEATNET_CMD_CONFIRM_TIMEOUT` | `60` | SCADA 模式：网关接收后等待回读确认的时间（秒），超时标为“未确认”，**不自动重发** |
 | `HEATNET_RAW_RETENTION_DAYS` | `7` | SCADA 模式：原始采样（`ts_raw`）保留天数；逐时汇总永久保留 |
 | `HEATNET_STATIC_DIR` | `frontend/dist` | 后端托管的前端构建目录；不存在则只提供 API |
+| `HEATNET_BALANCE_SPEED` | `60` | 二网平衡仿真时钟加速倍数：`0`（定格，只手动快进）/ `1` / `60` / `300` |
 | `HEATNET_PORT` / `HEATNET_HOST` | `8000` / `0.0.0.0` | `run.sh` 使用的端口和监听地址 |
 | `HEATNET_EMBED` | `auto` | 向量检索：`auto` 加载失败则退回关键词；`off` 关闭；`required` 加载失败即报错 |
 | `HEATNET_EMBED_MODEL` | `BAAI/bge-small-zh-v1.5` | 向量模型名 |
@@ -526,6 +529,8 @@ Q = k2·(Tin − Tout)      （围护结构）
 报告权限：调度长可生成、审核报告；调度员、经营管理、站长可生成本范围报告；事故报告含审计记录，只有有 `audit:read` 的人（调度长、管理员）能生成和查看。
 
 运维与客服相关权限：调度长、调度员有 `ops:read/ops:write` 与 `service:read`；经营管理只读；站长可管本片区工单；只有客服坐席（和管理员）有 `service:write`、`service:notify`、`customer:pii`。
+
+二网平衡的启停、参数、单元配置与下发需要 `balance:operate`：管理员、值班调度长、调度员有；智能体一律没有；其他角色在数据范围内只读。
 
 演示账号只用于本地演示，生产环境设置 `HEATNET_DEMO=0` 关闭登录页的账号列表，并接入企业统一身份认证。
 
@@ -883,7 +888,7 @@ backend/
   app/services/service_eval.py  诉求分类评测（开发集 / 留出集，混淆矩阵与错例）
   app/services/viz.py      可视化：data_ref 白名单与按查看者解析、受限图表规格、拓扑/工艺图定位、工作台
   app/services/reports.py  报告生成：日报/周报/节能/事故报告、数字登记与核对、自包含 HTML
-  app/db.py                数据库：28 张表定义、SQLite/PostgreSQL 通用的读写与 upsert、台账同步
+  app/db.py                数据库：36 张表定义、SQLite/PostgreSQL 通用的读写与 upsert、台账同步
   app/scada/               SCADA 接入：model 标准点表与网关登记 · ingest 上报接口 · engine 采集实时引擎 · dispatch 签名下发与回执
   app/services/assets.py   拓扑、设备台账、通用指标查询、室温统计
   app/services/diagnose.py 室温达标、对比分析、水力失调、设备健康、根因分析
@@ -895,6 +900,9 @@ backend/
   app/plant.py             设备特性模型：热泵 COP（随供水温度、污水温度、负荷率变化）、锅炉效率曲线；仿真器与优化共用
   app/dispatch_units.toml  锅炉 / 热泵 / 电极锅炉 / 蓄热罐的特性与启停参数（全部为模拟假设值）
   app/services/guides.py   操作引导（任务 → 页面 → 步骤）
+  app/services/balance.py  二网平衡：观察期、周期调节、联锁、稳态记录与套用；现场读写接口 UnitBus
+  app/services/balance_algo.py  二网平衡调节算法（纯函数）
+  app/sim/secondary.py     二次管网仿真：串并联水力 + 单元换热与回温滞后
   gateway_sim/             采集网关模拟器（python -m gateway_sim）：上报、心跳、收指令、验签、回读确认、故障注入
   knowledge/               知识库种子文档、案例与评测查询
   data/                    运行时数据（SQLite 库、密钥、上传文档、新增案例），不入库
@@ -910,8 +918,10 @@ backend/
   tests/test_persistence.py  持久化 3 项测试（重启后状态完整恢复、用户管理规则、台账入库）
   tests/test_scada.py      SCADA 接入 9 项测试（用网关模拟器：上线判定、校验与幂等、乱序、换算、补传、拉取/推送下发、就地拒绝、篡改签名、回读不一致、确认超时与回滚、仿真模式拒收）
   tests/test_tools.py      新增工具 14 项测试（热电协同：与单小时穷举对照、随电价变化、配置校验与替换、接口权限；拓扑台账、指标查询与可视化、达标与对比、水力失调、设备健康、根因、投诉预测、情景与管网仿真、调度优化、引导、映射、数据质量、前端托管）
+  tests/test_balance.py    二网平衡 12 项测试（算法、水力、观察→稳态全过程、套用记录、偏移与不参与、建议模式、联锁、权限、重启恢复）
   conftest.py              每个测试模块一个全新数据库（SQLite 临时文件，或 HEATNET_TEST_PG_URL 指定的 PostgreSQL）
 docs/
+  二网平衡设计.md          二网平衡：口径、状态机、算法、数据表、页面呈现、仿真
   SCADA对接指南.md         与真实 SCADA/采集网关对接：架构、标准点表、双方接口、控制时序、安全、改造点、实施步骤
 frontend/src/
   components/diagrams/     StationDiagram / SourceDiagram / NetworkTopology 工艺图（SVG，实时绑定 + 流动动画）

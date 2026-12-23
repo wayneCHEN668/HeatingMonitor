@@ -31,6 +31,7 @@ from .db import Database, sync_assets
 from .config import CURVE_TOUT, LIMITS, METRICS, SOURCE_BY_ID, SOURCES, STATION_BY_ID, STATIONS
 from .services.ai import AIService
 from .services.analytics import Analytics, name_of
+from .services.balance import BalanceError, BalanceService
 from .services.breaker import BreakerError, CircuitBreaker
 from .services.control import ControlError, ControlService
 from .services.embedding import load_embedder
@@ -101,6 +102,7 @@ class State:
     kb: KnowledgeBase
     breaker: CircuitBreaker
     ops: OpsService
+    balance: BalanceService
     service: ServiceDesk
     reports: ReportService
     dispatcher: Dispatcher
@@ -219,6 +221,7 @@ async def ticker():
         try:
             S.engine.tick(now - last)
             S.breaker.record_sample({k: v["online"] for k, v in S.engine.snapshot["stations"].items()}, now - last)
+            S.balance.tick(now - last)
             if S.source_mode == "scada":
                 S.dispatcher.check_timeouts()
         except Exception:  # noqa: BLE001
@@ -319,6 +322,9 @@ async def lifespan(app: FastAPI):
     S.quality = QualityService(S.store, S.engine, S.ingest if S.source_mode == "scada" else None)
     S.viz.assets = S.assets
     S.reports = ReportService(S.analytics, S.ai, S.engine, S.control, S.breaker, S.ops, S.service, S.kb, db=S.db)
+    S.balance = BalanceService(S.engine, S.ops.md, S.db, audit=S.control._audit, breaker=S.breaker,
+                               simulated=S.source_mode == "sim",
+                               default_speed=int(os.environ.get("HEATNET_BALANCE_SPEED", "60")))
     S.clients = {}
     task = asyncio.create_task(ticker())
     threading.Thread(target=warmup, daemon=True).start()
@@ -371,6 +377,11 @@ async def viz_error(_: Request, e: VizError):
 @app.exception_handler(IngestError)
 async def ingest_error(_: Request, e: IngestError):
     return fail(e.status, e.code, e.message)
+
+
+@app.exception_handler(BalanceError)
+async def balance_error(_: Request, e: BalanceError):
+    return fail({"NOT_FOUND": 404}.get(e.code, 400), e.code, e.message)
 
 
 @app.exception_handler(AssetError)
@@ -1858,6 +1869,156 @@ def health():
         db_ok = False
     return {"ok": db_ok, "ts": now_local().isoformat(timespec="seconds"), "clients": len(S.clients),
             "db": {"ok": db_ok, "backend": S.db.dialect}, "source": getattr(S, "source_mode", "sim")}
+
+
+# ================================================================ 二网平衡（docs/二网平衡设计.md）
+class BalanceStartBody(BaseModel):
+    speed: int | None = None
+    snapshot_id: str | None = None
+    force: bool = False
+
+
+class BalanceStopBody(BaseModel):
+    restore_full: bool = False
+
+
+class BalanceAdvanceBody(BaseModel):
+    minutes: int | None = None
+
+
+class BalanceSpeedBody(BaseModel):
+    speed: int
+
+
+class BalanceWorstBody(BaseModel):
+    unit_id: str
+
+
+class BalanceUnitPatch(BaseModel):
+    participate: bool | None = None
+    offset_c: float | None = None
+    valve_pct: float | None = None
+
+
+class BalanceConfirmBody(BaseModel):
+    apply: bool
+
+
+class BalanceSnapshotBody(BaseModel):
+    note: str = ""
+
+
+class BalanceApplyBody(BaseModel):
+    force: bool = False
+    speed: int | None = None
+
+
+_balance_view = need("monitor:read")
+_balance_operate = need("balance:operate", human=True)
+
+
+@app.get("/api/balance/overview")
+def balance_overview(p: Principal = Depends(_balance_view)):
+    rows = S.balance.overview([c.id for c in STATIONS if p.can_see(c.id)])
+    return env({"supported": S.balance.simulated, "stations": rows})
+
+
+@app.get("/api/balance/{sid}")
+def balance_state(sid: str, p: Principal = Depends(_balance_view)):
+    return env(S.balance.state(see_station(p, sid)))
+
+
+@app.get("/api/balance/{sid}/history")
+def balance_history(sid: str, run_id: str | None = None, p: Principal = Depends(_balance_view)):
+    return env(S.balance.history(see_station(p, sid), run_id))
+
+
+@app.get("/api/balance/{sid}/actions")
+def balance_actions_log(sid: str, run_id: str | None = None, changes_only: bool = True,
+                        p: Principal = Depends(_balance_view)):
+    return env(S.balance.action_log(see_station(p, sid), run_id, changes_only))
+
+
+@app.get("/api/balance/{sid}/runs")
+def balance_run_list(sid: str, p: Principal = Depends(_balance_view)):
+    return env(S.balance.runs_of(see_station(p, sid)))
+
+
+@app.get("/api/balance/{sid}/snapshots")
+def balance_snapshot_list(sid: str, p: Principal = Depends(_balance_view)):
+    return env(S.balance.snapshots(see_station(p, sid)))
+
+
+@app.post("/api/balance/{sid}/start")
+def balance_start(sid: str, body: BalanceStartBody, p: Principal = Depends(_balance_operate)):
+    S.balance.start(see_station(p, sid), p.label, body.speed, body.snapshot_id, body.force)
+    return env(S.balance.state(sid), "已开始二网平衡")
+
+
+@app.post("/api/balance/{sid}/pause")
+def balance_pause(sid: str, p: Principal = Depends(_balance_operate)):
+    S.balance.pause(see_station(p, sid), p.label)
+    return env(S.balance.state(sid), "已暂停")
+
+
+@app.post("/api/balance/{sid}/resume")
+def balance_resume(sid: str, p: Principal = Depends(_balance_operate)):
+    S.balance.resume(see_station(p, sid), p.label)
+    return env(S.balance.state(sid), "已继续")
+
+
+@app.post("/api/balance/{sid}/stop")
+def balance_stop(sid: str, body: BalanceStopBody, p: Principal = Depends(_balance_operate)):
+    S.balance.stop(see_station(p, sid), p.label, body.restore_full)
+    return env(S.balance.state(sid), "已停止")
+
+
+@app.post("/api/balance/{sid}/advance")
+def balance_advance(sid: str, body: BalanceAdvanceBody, p: Principal = Depends(_balance_operate)):
+    S.balance.advance(see_station(p, sid), body.minutes)
+    return env(S.balance.state(sid))
+
+
+@app.post("/api/balance/{sid}/speed")
+def balance_speed(sid: str, body: BalanceSpeedBody, p: Principal = Depends(_balance_operate)):
+    S.balance.set_speed(see_station(p, sid), body.speed)
+    return env(S.balance.state(sid))
+
+
+@app.post("/api/balance/{sid}/worst")
+def balance_set_worst(sid: str, body: BalanceWorstBody, p: Principal = Depends(_balance_operate)):
+    S.balance.set_worst(see_station(p, sid), body.unit_id, p.label)
+    return env(S.balance.state(sid), "已改选最不利点")
+
+
+@app.patch("/api/balance/{sid}/settings")
+def balance_save_settings(sid: str, body: dict, p: Principal = Depends(_balance_operate)):
+    S.balance.update_settings(see_station(p, sid), body, p.label)
+    return env(S.balance.state(sid), "参数已保存")
+
+
+@app.patch("/api/balance/{sid}/units/{unit_id}")
+def balance_patch_unit(sid: str, unit_id: str, body: BalanceUnitPatch, p: Principal = Depends(_balance_operate)):
+    S.balance.update_unit(see_station(p, sid), unit_id, p.label, body.participate, body.offset_c, body.valve_pct)
+    return env(S.balance.state(sid), "单元配置已保存")
+
+
+@app.post("/api/balance/{sid}/cycles/{cycle_no}/confirm")
+def balance_confirm(sid: str, cycle_no: int, body: BalanceConfirmBody, p: Principal = Depends(_balance_operate)):
+    S.balance.confirm_cycle(see_station(p, sid), cycle_no, body.apply, p.label)
+    return env(S.balance.state(sid), "已下发" if body.apply else "已忽略本周期建议")
+
+
+@app.post("/api/balance/{sid}/snapshots")
+def balance_record(sid: str, body: BalanceSnapshotBody, p: Principal = Depends(_balance_operate)):
+    snapshot_id = S.balance.record_snapshot(see_station(p, sid), p.label, body.note)
+    return env({"snapshot_id": snapshot_id}, "已记录当前开度与流量")
+
+
+@app.post("/api/balance/{sid}/snapshots/{snapshot_id}/apply")
+def balance_apply(sid: str, snapshot_id: str, body: BalanceApplyBody, p: Principal = Depends(_balance_operate)):
+    S.balance.apply_snapshot(see_station(p, sid), snapshot_id, p.label, body.force, body.speed)
+    return env(S.balance.state(sid), "已套用稳态记录")
 
 
 # ================================================================ 生产部署：由后端直接托管前端构建产物（frontend/dist）

@@ -48,7 +48,7 @@ TOOL_PERM = {
     "data_get_room_temp_stats": "monitor:read", "analyze_room_temp_compliance": "analytics:read",
     "analyze_compare": "analytics:read", "analyze_hydraulic_imbalance": "ai:read", "analyze_equipment_health": "ai:read",
     "analyze_root_cause": "ai:read", "predict_complaints": "ai:read", "sim_scenario_whatif": "ai:read",
-    "sim_hydraulic_thermal": "ai:read", "optimize_dispatch": "ai:read", "optimize_power_heat": "ai:read", "guide_show_steps": "monitor:read",
+    "sim_hydraulic_thermal": "ai:read", "optimize_dispatch": "ai:read", "optimize_power_heat": "ai:read", "optimize_supply_temp": "ai:read", "guide_show_steps": "monitor:read",
     "onboard_map_points": "monitor:read", "onboard_check_data_quality": "monitor:read",
 }
 
@@ -504,6 +504,29 @@ def build_server(api: HeatnetAPI, *, audit: bool = True, client_label: str = "")
         out["model"] = {k: d["model"][k] for k in ("alpha", "beta", "r2", "rmse", "n", "days")}
         out["plan_ref"] = f"curve_opt:{sid}:{target_room_temp:g}"
         out["next_step"] = "如需下发：control_draft_command(plan_ref=...)，再走安全校验与审批"
+        return envelope(e["summary"], out, evidence=e["evidence"], confidence=e["confidence"], warnings=e["warnings"],
+                        trace_id=e["trace_id"])
+
+    @tool("optimize_supply_temp", "R1", "按逐时预报给出二次供温建议")
+    def optimize_supply_temp(
+        scope: Annotated[str, Field(description="NET（全网）、热源 ID（HSxx）或热力站 ID（STxx）")] = "NET",
+        horizon: Annotated[int, Field(ge=6, le=72, description="预报时域 h")] = 24,
+        mode: Annotated[Literal["auto", "openloop"], Field(
+            description="auto：有室温采集的站用室温反馈，没有的按无反馈处理；openloop：全部按无反馈处理（用于对比）")] = "auto",
+    ) -> Envelope:
+        """按小时天气预报为各热力站给出节能的二次供水温度建议（住户室温达标前提下供热量最小，同一热源内多站联合优化，
+        能力不足时提前利用建筑蓄热）。返回每站当前/建议供温、近 6 小时调整量、节热量和注意事项；查单个站时附逐时序列。
+        只给建议，不会改变设备；需要下发时用 suggested_curve 走 control_draft_command（param=climate_curve）。
+        长期曲线整定用 optimize_station_curve。"""
+        e = api.get_env("/api/ai/ts2-advice", scope=scope.strip().upper(), horizon=horizon, mode=mode)
+        d = e["data"]
+        keys = ("station_id", "name", "mode", "household_floor_c", "tin_now_est", "ts2_now_current",
+                "ts2_now_recommended", "shift_next6h_c", "heat_current_mwh", "heat_recommended_mwh", "saving_pct",
+                "tin_min_recommended", "current_curve", "suggested_curve", "notes")
+        out = {"totals": d["totals"], "sources": d["sources"], "assumptions": d["assumptions"],
+               "stations": [{k: s[k] for k in keys} for s in d["stations"]]}
+        if len(d["stations"]) == 1:
+            out["hourly"] = d["stations"][0]["hourly"][:24]
         return envelope(e["summary"], out, evidence=e["evidence"], confidence=e["confidence"], warnings=e["warnings"],
                         trace_id=e["trace_id"])
 

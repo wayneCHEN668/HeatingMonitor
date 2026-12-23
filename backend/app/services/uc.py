@@ -449,6 +449,10 @@ def run_station(src, D: np.ndarray, tout: np.ndarray, ts1: np.ndarray, labels: l
     rule = rule_heatpump(units, storage, D, hours) if is_hp and storage else rule_boilers(units, D)
     eo, eb = evaluate(units, plan), evaluate(units, rule)
     rule_issues = check(units, rule, D, storage)
+    # MILP 用分段线性的效率曲线，成本按真实曲线复算，两者可差几十元；节省本来很小时优化方案可能略贵于现行规则。
+    # 无蓄热（两方案可直接比较）且规则方案满足全部约束时，推荐两者中较便宜的一个
+    if not is_hp and storage is None and not rule_issues and eb["total_yuan"] < eo["total_yuan"]:
+        plan, eo = {**plan, "on": rule["on"], "q": rule["q"]}, eb
     base_total, opt_total = eb["total_yuan"], eo["total_yuan"]
     cmp_total = opt_total
     if storage:

@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
-from ..config import (ANOMALIES, CP, GAS_LHV_MJ, PRICE, SEASON_LAST, SEASON_THIS, SOURCES,
+from ..config import (ANOMALIES, CP, GAS_LHV_MJ, PRICE, ROOM_TAU_H, SEASON_LAST, SEASON_THIS, SOURCES,
                       STATIONS, T_BALANCE, T_DESIGN_OUT, SourceCfg)
 from ..plant import boiler_eff, eboiler_eff, hp_cop
 from .physics import StationModel, build_station_model, interp_curve
@@ -74,7 +74,7 @@ def gen_station(model: StationModel, idx: pd.DatetimeIndex, tout: np.ndarray, ts
     dpr = model.dp_ratio(lr) * (1 + rng.normal(0, 0.02, n))
     v, sat = model.valve_for_ts2(ts1, tout, ts2_set, dpr)
     r = model.solve(ts1, tout, v, dpr)
-    tin = pd.Series(r["tin"], index=idx).ewm(span=8).mean().to_numpy() + rng.normal(0, 0.12, n)
+    tin = pd.Series(r["tin"], index=idx).ewm(alpha=1 - math.exp(-1 / ROOM_TAU_H)).mean().to_numpy() + rng.normal(0, 0.12, n)
 
     tr1_meas = r["tr1"] + rng.normal(0, 0.15, n)
     makeup = np.clip(cfg.makeup_base * (1 + rng.normal(0, 0.2, n)), 0, None)

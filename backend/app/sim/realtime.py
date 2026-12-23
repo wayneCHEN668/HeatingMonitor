@@ -20,7 +20,7 @@ from .physics import StationModel, interp_curve
 from .weather import outdoor_temp
 
 TAU_FAST = 40.0     # 水温/流量惯性 s
-TAU_ROOM = 900.0    # 室温惯性 s
+TAU_ROOM = 900.0    # 室温惯性 s（演示加速，好让下发指令后几十分钟内看到效果；实际建筑按 config.ROOM_TAU_H 量级）
 VALVE_SPEED = 1.0   # %/s
 
 LEVEL_TEXT = {1: "一级", 2: "二级", 3: "三级"}

@@ -45,6 +45,7 @@ from .scada.model import gateway_of_source
 from .services.assets import AssetError, AssetService
 from .services.diagnose import DiagnoseError, DiagnoseService
 from .services.guides import get_guide, list_guides
+from .services.heat_advice import AdviceError, HeatAdviceService
 from .services.onboard import OnboardError, QualityService, suggest_mapping
 from .services.simopt import SimOptError, SimOptService
 from .services.viz import COLOR_BY, DATA_REF_FORMS, SOURCE_PARTS, STATION_PARTS, Viewer, VizError, VizService
@@ -313,6 +314,8 @@ async def lifespan(app: FastAPI):
     S.assets = AssetService(S.store, S.engine, S.ops.md, db=S.db, ingest=S.ingest, breaker=S.breaker)
     S.diagnose = DiagnoseService(S.store, S.engine, S.control, S.ops, S.kb, S.ops.md)
     S.simopt = SimOptService(S.store, S.engine, S.ai, S.ops, S.ops.md)
+    S.advice = HeatAdviceService(S.store, S.engine, S.ops, S.ops.md)
+    S.advice_cache = {}
     S.quality = QualityService(S.store, S.engine, S.ingest if S.source_mode == "scada" else None)
     S.viz.assets = S.assets
     S.reports = ReportService(S.analytics, S.ai, S.engine, S.control, S.breaker, S.ops, S.service, S.kb, db=S.db)
@@ -337,6 +340,11 @@ async def auth_error(_: Request, e: AuthError):
 
 @app.exception_handler(ControlError)
 async def control_error(_: Request, e: ControlError):
+    return fail(400, e.code, e.message)
+
+
+@app.exception_handler(AdviceError)
+async def advice_error(_: Request, e: AdviceError):
     return fail(400, e.code, e.message)
 
 
@@ -763,6 +771,31 @@ def multidim(metric: str = "heat_gj", level: str = "station", grain: str = "day"
 @app.get("/api/ai/forecast")
 def forecast(scope: str = "NET", horizon: int = 72, p: Principal = Depends(need("ai:read"))):
     return env(S.ai.forecast(see(p, scope), horizon, p.sources))
+
+
+@app.get("/api/ai/ts2-advice")
+def ts2_advice(scope: str = "NET", horizon: int = 24, mode: str = "auto", p: Principal = Depends(need("ai:read"))):
+    r = S.advice.advise(see(p, scope), horizon, mode, p.sources)
+    warnings = [f"{x['name']}：{n}" for x in r["stations"] for n in x["notes"]]
+    return env(r, r["summary"], warnings=warnings,
+               evidence=["采集历史（模型辨识）+ 气象逐时预报", r["method"]])
+
+
+@app.get("/api/ai/ts2-advice/backtest")
+def ts2_advice_backtest(days: int = 14, p: Principal = Depends(need("ai:read"))):
+    """滚动回测（约半分钟），按小时缓存。只对内置仿真对象有意义。"""
+    if S.source_mode != "sim":
+        raise AdviceError("SIM_ONLY", "回测依赖内置仿真对象；接入真实数据后请用对照试验评估节能效果")
+    key = (days, tuple(sorted(p.sources)) if p.sources is not None else None, now_local().strftime("%Y%m%d%H"))
+    if key not in S.advice_cache:
+        r = S.advice.backtest(days, sources=p.sources)
+        keep = {x["station_id"] for x in r["stations"]}
+        r["loo"] = [x for x in S.advice.loo_check() if x["station_id"] in keep]
+        S.advice_cache = {k: v for k, v in S.advice_cache.items() if k[2] == key[2]} | {key: r}
+    r = S.advice_cache[key]
+    t = r["totals"]["configured"]
+    return env(r, f"近 {r['days']} 天回测：按实际传感器配置节热 {t['saving_pct']}%，住户低于下限比例 "
+                  f"{r['totals']['current']['household_cold_pct']}% → {t['household_cold_pct']}%")
 
 
 @app.get("/api/ai/anomalies")

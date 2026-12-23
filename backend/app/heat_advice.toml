@@ -1,0 +1,43 @@
+# 二次供温建议（services/heat_advice.py）的参数
+#
+# !!! 除 [comfort] 中的室温下限（按当地供热条例填写）外，下面都是【假设值】，上线前应按实际情况标定。
+# 也可以用环境变量 HEATNET_ADVICE_CONFIG 指向另一份同格式的文件。
+
+[comfort]
+household_min_c = 18.0        # 住户室温下限
+household_coverage = 0.95     # 至少这一比例的住户不低于下限；按各站住户室温偏差的分位数换算成“站代表室温”下限
+default_spread_c = 1.3        # 没有住户台账时，住户比站代表室温最多低多少
+preheat_max_room_c = 22.0     # 寒潮前利用建筑蓄热预热时，站代表室温最高到多少
+
+[confidence]                  # 机会约束：代表室温下限 = 住户换算下限 + z × σ（σ 为该站的预测不确定度）
+z_feedback = 1.65             # 有室温反馈：单侧约 95%
+z_openloop = 1.28             # 无室温反馈：单侧约 90%（靠“每天最多下调 1℃ + 不热报修即停”兜底）
+sigma_min_c = 0.15            # 模型误差下限
+forecast_error_per_sqrt_h = 0.18   # 室外温度预报误差随时效 h 增长 ≈ 该值 × √h（应用实际预报与实测对比后替换）
+
+[identification]
+fit_days = 30                 # 用最近多少天的数据辨识
+min_tin_coverage = 0.8        # 最近 48h 室温有效比例低于它，自动按“无室温反馈”处理
+
+# 室温热惯性时间常数默认用 config.ROOM_TAU_H；某站做过供温阶跃试验后在这里覆盖，如 ST07 = 8
+[identification.tau_h_by_station]
+
+[feedback]
+offset_tau_h = 6.0            # “实测室温 − 模型”偏差的滤波时间常数（越小反应越快，也越容易跟着噪声抖）
+
+[openloop]                    # 无室温反馈时
+alpha_sigma_floor = 0.03      # 同类站迁移来的 α 的不确定度下限
+k1_rel_sigma = 0.10           # 散热器实际散热能力相对设计值的不确定度（热量表法用）
+max_step_down_c_per_day = 1.0 # 相对当前曲线每天最多下调多少（试探式下调）
+complaint_raise_c = 1.0       # 有“不热”报修时相对当前曲线上调多少
+
+[limits]
+ramp_c_per_h = 2.0            # 二次供温每小时最大变化
+complaint_window_h = 72
+capacity_margin = 0.95        # 热源可用供热能力 = 容量 × 该值（各热源内多站联合优化时的上限）
+loss_factor = 1.03            # 热源出力 / 各站用热之和（一次网热损）
+
+[sensors]
+# 按“没有室温反馈”处理的站（演示用；接入实际系统时填没装室温采集器的站）。
+# 只影响本功能，平台其他页面仍显示仿真的室温。
+no_room_sensor = ["ST03", "ST06", "ST08", "ST12"]

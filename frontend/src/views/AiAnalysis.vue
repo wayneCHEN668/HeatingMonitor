@@ -5,6 +5,7 @@
       <el-tab-pane label="负荷预测" name="forecast"><AiForecast v-if="tab === 'forecast'" :scope="scope" /></el-tab-pane>
       <el-tab-pane label="异常检测" name="anomaly"><AiAnomaly v-if="tab === 'anomaly'" :station="station" /></el-tab-pane>
       <el-tab-pane label="一站一策曲线优化" name="curve"><AiCurve v-if="tab === 'curve'" :station="station" /></el-tab-pane>
+      <el-tab-pane label="二次供温建议" name="supply"><AiSupplyTemp v-if="tab === 'supply'" /></el-tab-pane>
       <el-tab-pane label="调控效果评估" name="effect"><AiEffect v-if="tab === 'effect'" /></el-tab-pane>
     </el-tabs>
   </div>
@@ -18,6 +19,7 @@ import AiForecast from './ai/AiForecast.vue'
 import AiAnomaly from './ai/AiAnomaly.vue'
 import AiCurve from './ai/AiCurve.vue'
 import AiEffect from './ai/AiEffect.vue'
+import AiSupplyTemp from './ai/AiSupplyTemp.vue'
 
 const route = useRoute()
 const router = useRouter()

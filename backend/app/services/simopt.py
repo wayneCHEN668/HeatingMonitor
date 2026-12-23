@@ -3,7 +3,7 @@ predict_complaints、sim_scenario_whatif、sim_hydraulic_thermal、optimize_disp
 
 方法与假设（如实说明）：
   · 投诉预测：用各站机理模型在气象预报下按当前设定推算逐时室温（以当前实测与模型的偏差做持续性校正，
-    室温按约 8 小时时间常数滞后），再按楼栋偏差与户位置修正推到每户，计算低于 18℃ 的度时数；
+    室温按 config.ROOM_TAU_H 时间常数滞后），再按楼栋偏差与户位置修正推到每户，计算低于 18℃ 的度时数；
     每户投诉概率 p = 1 − exp(−λ·度时)，λ 默认 0.001/(℃·h) 是**假设值**，没有用真实投诉数据标定，
     结果只适合排序和预警，不适合当作准确的投诉件数。
   · 管网水力热力仿真：单热源星形简化模型——循环泵 H = r²H₀ − aG²（H₀ 取当前压差的 1.25 倍，假设值），
@@ -20,7 +20,7 @@ import math
 import numpy as np
 from scipy import optimize
 
-from ..config import SOURCE_BY_ID, STATION_BY_ID, STATIONS
+from ..config import ROOM_TAU_H, SOURCE_BY_ID, STATION_BY_ID, STATIONS
 from ..sim.history import elec_price, load_ratio
 from ..sim.physics import build_station_model, interp_curve, valve_fraction
 from .diagnose import heat_at_flow
@@ -84,10 +84,10 @@ class SimOptService:
             ss = self._steady(sid, tout)["tin"]
             now_ss = float(self._steady(sid, [snap[sid]["tout"]])["tin"][0])
             bias = float(snap[sid]["tin"]) - now_ss if snap[sid]["online"] else 0.0
-            # 室温一阶滞后：时间常数约 8 小时
+            # 室温一阶滞后：时间常数 ROOM_TAU_H
             tin = np.empty_like(ss)
             cur = float(snap[sid]["tin"])
-            a = 1 - math.exp(-1 / 8)
+            a = 1 - math.exp(-1 / ROOM_TAU_H)
             for i, x in enumerate(ss + bias):
                 cur = cur + a * (x - cur)
                 tin[i] = cur

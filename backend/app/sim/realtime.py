@@ -52,6 +52,7 @@ class StationState:
 
 class Engine:
     ALARM_LOG_KEEP = 300
+    RESTORE_ACK_S = 600          # 启动后这段时间内复现的报警沿用重启前的确认（SCADA 模式要等网关数据到齐）
 
     def __init__(self, store: HistoryStore, db=None):
         self.store = store
@@ -71,6 +72,10 @@ class Engine:
         self.src_snap: dict[str, dict] = {}
         self.alarms: dict[str, dict] = {}
         self.alarm_log: list[dict] = []
+        # 未恢复报警对应的历史记录；历史列表会截断，确认和恢复要靠这里找到它
+        self._open_logs: dict[str, dict] = {}
+        self._restore_ack: dict[str, dict] = {}
+        self._restore_until = 0.0
         self.snapshot: dict = {}
         # 外部报警来源（如熔断、网关上报的设备事件）：返回 [(级别, 代码, 对象 ID, 对象名, 内容)]
         self.alarm_hooks: list = []
@@ -86,6 +91,11 @@ class Engine:
         from sqlalchemy import update
         from ..db import alarm_log
         now = now_local().isoformat(timespec="seconds")
+        # 上次运行时已确认且未恢复的报警：本次启动后复现时沿用确认
+        for r in self.db.rows(alarm_log.select().where(alarm_log.c.active.is_(True)).order_by(alarm_log.c.log_id)):
+            if (r["data"] or {}).get("acked"):
+                self._restore_ack[r["alarm_id"]] = r["data"]
+        self._restore_until = time.time() + self.RESTORE_ACK_S
         # 上次运行时未恢复的报警：本次启动后会重新判定，旧记录以启动时刻结束，避免重复
         self.db.execute(update(alarm_log).where(alarm_log.c.active.is_(True)).values(active=False, cleared_ts=now))
         rows = self.db.rows(alarm_log.select().order_by(alarm_log.c.log_id.desc()).limit(self.ALARM_LOG_KEEP))
@@ -404,8 +414,12 @@ class Engine:
         if a is None:
             a = {"id": key, "object_id": obj_id, "object_name": obj_name, "level": level, "code": code,
                  "message": msg, "value": value, "first_ts": now, "last_ts": now, "acked": False, "active": True}
+            prev = self._restore_ack.pop(key, None)
+            # 级别数字越小越严重：比确认时更严重的要重新确认
+            if prev and time.time() < self._restore_until and level >= prev["level"]:
+                a.update({k: prev.get(k) for k in ("acked", "acked_by", "acked_ts")})
             self.alarms[key] = a
-            log = dict(a)
+            log = self._open_logs[key] = dict(a)
             self._log_insert(log)
             self.alarm_log.insert(0, log)
             del self.alarm_log[self.ALARM_LOG_KEEP:]
@@ -458,12 +472,10 @@ class Engine:
                 self._raise(now, key, oid, name, level, code, msg, None)
         for key in list(self.alarms):
             if key not in seen:
-                a = self.alarms.pop(key)
-                for log in self.alarm_log:
-                    if log["id"] == key and log.get("active"):
-                        log.update({"active": False, "cleared_ts": now})
-                        self._log_update(log)
-                        break
+                self.alarms.pop(key)
+                log = self._open_logs.pop(key)
+                log.update({"active": False, "cleared_ts": now})
+                self._log_update(log)
 
     def active_alarms(self):
         with self.lock:
@@ -474,6 +486,10 @@ class Engine:
             a = self.alarms.get(alarm_id)
             if not a:
                 return False
-            a["acked"] = True
-            a["acked_by"] = user
+            if not a["acked"]:                       # 重复确认保留第一次的人和时间
+                record = {"acked": True, "acked_by": user, "acked_ts": now_local().isoformat(timespec="seconds")}
+                a.update(record)
+                log = self._open_logs[alarm_id]
+                log.update(record)
+                self._log_update(log)
             return True

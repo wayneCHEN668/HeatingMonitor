@@ -140,6 +140,8 @@ export interface Alarm {
   first_ts: string
   last_ts: string
   acked: boolean
+  acked_by?: string
+  acked_ts?: string
   active: boolean
   cleared_ts?: string
 }

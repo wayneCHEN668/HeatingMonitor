@@ -922,6 +922,7 @@ backend/
   tests/test_tools.py      新增工具 14 项测试（热电协同：与单小时穷举对照、随电价变化、配置校验与替换、接口权限；拓扑台账、指标查询与可视化、达标与对比、水力失调、设备健康、根因、投诉预测、情景与管网仿真、调度优化、引导、映射、数据质量、前端托管）
   tests/test_balance.py    二网平衡 13 项测试（算法、水力、观察→稳态全过程、套用记录、偏移与不参与、建议模式、联锁、权限、重启恢复）
   tests/test_balance_room.py  室温抽样 6 项测试（公式、收缩、仿真修正效果、换天气、改选提示、校验与权限）
+  tests/test_alarm_concurrency.py、test_alarm_ack.py  报警的并发安全与确认记录（恢复、重启后仍保留）
   conftest.py              每个测试模块一个全新数据库（SQLite 临时文件，或 HEATNET_TEST_PG_URL 指定的 PostgreSQL）
 docs/
   二网平衡设计.md          二网平衡：口径、状态机、算法、数据表、页面呈现、仿真

@@ -53,7 +53,7 @@ def test_concurrent_ticks_raise_and_clear_alarm_once(engine, monkeypatch):
     on = [False]
     monkeypatch.setattr(engine, "alarm_hooks", [lambda: [(3, "TEST", "ST01", "测试站", "并发测试")] if on[0] else []])
     # 在“查到 → 写入”“遍历到 → 删除”之间停一下，让竞态每次都能复现
-    monkeypatch.setattr(engine, "alarms", SlowDict(engine.alarms))
+    engine.alarms = SlowDict(engine.alarms)        # 不还原：换回旧字典会和引擎里的历史记录索引对不上
     tick = lambda: engine.tick(0.0)  # noqa: E731
     rounds = 5
     for _ in range(rounds):

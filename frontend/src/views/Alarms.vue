@@ -35,6 +35,12 @@
         <el-table-column prop="message" label="内容" min-width="300" />
         <el-table-column label="发生" width="160"><template #default="{ row }">{{ row.first_ts.replace('T', ' ') }}</template></el-table-column>
         <el-table-column label="恢复" width="160"><template #default="{ row }">{{ row.cleared_ts?.replace('T', ' ') ?? (row.active ? '未恢复' : '') }}</template></el-table-column>
+        <el-table-column label="确认" width="200">
+          <template #default="{ row }">
+            <span v-if="row.acked">{{ row.acked_by }} <span class="muted">{{ row.acked_ts?.slice(5, 16).replace('T', ' ') }}</span></span>
+            <span v-else class="muted">未确认</span>
+          </template>
+        </el-table-column>
         <el-table-column v-if="auth.has('kb:write')" label="" width="100">
           <template #default="{ row }"><el-button size="small" link @click="saveCase(row)">沉淀为案例</el-button></template>
         </el-table-column>
@@ -85,6 +91,7 @@ async function ack(id: string) {
   await postData(`/api/alarms/${id}/ack`)
   ElMessage.success('已确认')
   rt.poll()
+  await loadHist()
 }
 async function loadHist() {
   hist.value = await getData<Alarm[]>('/api/alarms?history=true')

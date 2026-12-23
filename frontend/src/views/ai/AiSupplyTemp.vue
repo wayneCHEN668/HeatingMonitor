@@ -15,15 +15,13 @@
         <el-button size="small" type="primary" :loading="loading" @click="load">生成建议</el-button>
       </div>
       <template v-if="d">
-        <div class="kpis">
-          <div><span class="muted">现行曲线供热量</span><b>{{ d.totals.heat_current_mwh }}</b> MWh</div>
-          <div><span class="muted">按建议供热量</span><b>{{ d.totals.heat_recommended_mwh }}</b> MWh</div>
-          <div><span class="muted">节热</span><b :class="d.totals.saving_pct >= 0 ? 'ok' : 'warn'">{{ d.totals.saving_pct }}%</b></div>
-          <div><span class="muted">有 / 无室温反馈</span><b>{{ d.totals.feedback }} / {{ d.totals.openloop }}</b> 站</div>
-          <div v-for="s in d.sources" :key="s.source_id">
-            <span class="muted">{{ s.source_id }} 峰值（现行→建议 / 上限）</span>
-            <b>{{ s.peak_current_mw }}→{{ s.peak_recommended_mw }}</b> / {{ s.limit_mw }} MW
-          </div>
+        <div class="kpi-row">
+          <KpiCard label="现行曲线供热量" :value="d.totals.heat_current_mwh" unit="MWh" />
+          <KpiCard label="按建议供热量" :value="d.totals.heat_recommended_mwh" unit="MWh" />
+          <KpiCard label="节热" :value="d.totals.saving_pct" unit="%" :tone="d.totals.saving_pct >= 0 ? 'ok' : 'warn'" />
+          <KpiCard label="有 / 无室温反馈" :value="`${d.totals.feedback} / ${d.totals.openloop}`" unit="站" />
+          <KpiCard v-for="s in d.sources" :key="s.source_id" :label="`${s.source_id} 建议峰值`" :value="s.peak_recommended_mw" unit="MW"
+                   :sub="`现行 ${s.peak_current_mw} / 上限 ${s.limit_mw}`" />
         </div>
         <el-table :data="d.stations" size="small" highlight-current-row class="clickable" @row-click="(r: any) => (sel = r.station_id)">
           <el-table-column label="热力站" width="120"><template #default="{ row }">{{ row.station_id }} {{ row.name }}</template></el-table-column>
@@ -120,6 +118,7 @@
 </template>
 
 <script setup lang="ts">
+import KpiCard from '@/components/KpiCard.vue'
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { EChartsOption } from 'echarts'
@@ -225,10 +224,6 @@ const policyRows = computed(() => POLICIES.map(([k, name]) => ({ name, ...bt.val
 .wrap { display: flex; flex-direction: column; gap: 12px; }
 .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
 .bt-title { margin: 0 8px 0 0; }
-.kpis { display: flex; gap: 28px; flex-wrap: wrap; margin-bottom: 8px; }
-/* 标签单独一行，数值与单位同一行 */
-.kpis > div > span:first-child { display: block; }
-.kpis b { font-size: 20px; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
 .gap { margin-top: 10px; }

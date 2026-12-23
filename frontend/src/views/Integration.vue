@@ -197,12 +197,14 @@
         <el-radio-button v-for="m in [60, 360, 1440]" :key="m" :value="m">{{ m >= 1440 ? '24 小时' : `${m / 60} 小时` }}</el-radio-button>
       </el-radio-group>
       <EChart v-if="rawDlg.rows.length" :option="rawOpt" height="300px" />
-      <el-empty v-else :description="mode === 'scada' ? '这段时间没有收到该点位的数据' : '仿真模式下不写原始采集表（ts_raw）'" />
+      <EmptyState v-else :title="mode === 'scada' ? '这段时间没有收到该点位的数据' : '仿真模式下没有原始采集值'"
+                  :hint="mode === 'scada' ? '换一个更长的时间范围，或到“采集网关”检查网关是否在线。' : '仿真器不写原始采集表（ts_raw）；切换到 scada 模式并启动网关后这里才有数据。'" />
     </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
+import EmptyState from '@/components/EmptyState.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'

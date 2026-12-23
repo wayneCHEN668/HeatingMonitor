@@ -18,14 +18,12 @@
 
     <template v-if="r">
       <div class="grid kpis">
-        <div v-for="k in kpis" :key="k.key" class="kpi">
-          <div class="muted small">{{ k.label }}</div>
-          <div class="num v">{{ fmt(r.compare[k.key]?.today, k.d) }}<span class="u">{{ k.unit }}</span></div>
-          <div class="small">
-            <span class="muted">日环比</span> <span :class="trendCls(r.compare[k.key]?.dod, k.good)">{{ pct(r.compare[k.key]?.dod, 1, true) }}</span>
-            <span class="muted ml">同比</span> <span :class="trendCls(r.compare[k.key]?.yoy, k.good)">{{ pct(r.compare[k.key]?.yoy, 1, true) }}</span>
-          </div>
-        </div>
+        <KpiCard v-for="k in kpis" :key="k.key" :label="k.label" :value="fmt(r.compare[k.key]?.today, k.d)" :unit="k.unit">
+          <template #sub>
+            日环比 <span :class="trendCls(r.compare[k.key]?.dod, k.good)">{{ pct(r.compare[k.key]?.dod, 1, true) }}</span>
+            <span class="ml">同比</span> <span :class="trendCls(r.compare[k.key]?.yoy, k.good)">{{ pct(r.compare[k.key]?.yoy, 1, true) }}</span>
+          </template>
+        </KpiCard>
       </div>
 
       <div class="grid two">
@@ -79,6 +77,7 @@
 </template>
 
 <script setup lang="ts">
+import KpiCard from '@/components/KpiCard.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import type { EChartsOption } from 'echarts'
@@ -171,13 +170,11 @@ function exportCsv() {
 .wrap { display: flex; flex-direction: column; gap: 12px; }
 .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 14px; }
 .kpis { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-.kpi { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
-.v { font-size: 22px; margin: 4px 0; }
-.u { font-size: 11px; color: var(--muted); margin-left: 4px; }
 .small { font-size: 12px; }
 .ml { margin-left: 8px; }
 .two { grid-template-columns: 1fr 1fr; }
 .findings { margin: 0 0 10px; padding-left: 18px; line-height: 1.9; }
 .sumgrid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 24px; }
-@media (max-width: 1200px) { .kpis { grid-template-columns: repeat(3, 1fr); } .two { grid-template-columns: 1fr; } .sumgrid { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 1350px) { .kpis { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 1200px) { .two { grid-template-columns: 1fr; } .sumgrid { grid-template-columns: 1fr 1fr; } }
 </style>

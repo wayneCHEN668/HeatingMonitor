@@ -4,7 +4,7 @@
     <div v-if="d" class="grid main">
       <div class="panel">
         <div class="panel-title">异常事件 <span class="sub">{{ d.model }}</span></div>
-        <el-empty v-if="!d.events.length" description="未发现持续性异常" />
+        <EmptyState v-if="!d.events.length" title="未发现持续性异常" hint="近 7 天各站运行特征都在正常范围内。" />
         <div v-for="e in d.events" :key="e.station_id" class="ev" :class="{ active: sel === e.station_id, known: e.known_cause }" @click="sel = e.station_id">
           <div class="ev-head">
             <el-tag size="small" :type="e.severity === '高' ? 'danger' : e.severity === '中' ? 'warning' : 'info'" effect="dark">{{ e.severity }}</el-tag>
@@ -35,6 +35,7 @@
 </template>
 
 <script setup lang="ts">
+import EmptyState from '@/components/EmptyState.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import type { EChartsOption } from 'echarts'

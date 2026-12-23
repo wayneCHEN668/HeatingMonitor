@@ -109,7 +109,7 @@
       </div>
       <div class="panel">
         <div class="panel-title">本站调控记录</div>
-        <el-table :data="cmds" size="small" height="300px" empty-text="暂无指令">
+        <el-table :data="cmds" size="small" height="300px" empty-text="本站还没有调控指令。从“远程控制”下发后会记录在这里">
           <el-table-column prop="executed_at" label="时间" width="150"><template #default="{ row }">{{ row.executed_at.replace('T', ' ') }}</template></el-table-column>
           <el-table-column prop="param_text" label="参数" width="100" />
           <el-table-column prop="description" label="内容" min-width="180" show-overflow-tooltip />
@@ -124,13 +124,14 @@
     <CommandWizard v-model="wizard" :request="req" @done="refresh" />
   </div>
   <div v-else-if="rt.meta" class="page">
-    <el-empty description="该热力站不存在，或不在你的数据范围内">
+    <EmptyState title="该热力站不存在，或不在你的数据范围内">
       <el-button @click="$router.back()">返回</el-button>
-    </el-empty>
+    </EmptyState>
   </div>
 </template>
 
 <script setup lang="ts">
+import EmptyState from '@/components/EmptyState.vue'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'

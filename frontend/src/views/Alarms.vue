@@ -9,7 +9,7 @@
     </div>
     <div class="panel">
       <div class="panel-title">活动报警</div>
-      <el-table :data="snap.alarms" size="small" empty-text="当前无报警">
+      <el-table :data="snap.alarms" size="small" empty-text="当前无报警。新报警会实时出现在这里">
         <el-table-column label="级别" width="70"><template #default="{ row }"><el-tag size="small" :type="LEVEL_TYPE[row.level]" effect="dark">{{ LEVEL_TEXT[row.level] }}</el-tag></template></el-table-column>
         <el-table-column label="对象" width="150"><template #default="{ row }"><router-link :to="link(row.object_id)">{{ row.object_name }}</router-link></template></el-table-column>
         <el-table-column prop="message" label="报警内容" min-width="300" />

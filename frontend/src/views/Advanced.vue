@@ -31,6 +31,7 @@
             <el-table-column prop="advice" label="建议" min-width="200" />
           </el-table>
         </template>
+        <EmptyState v-else :title="busy.hydraulic ? '正在计算…' : '还没有结果'" :hint="busy.hydraulic ? '' : '调整条件后点“分析”。'" />
       </el-tab-pane>
 
       <!-- ============ 设备健康 ============ -->
@@ -59,6 +60,7 @@
             <el-table-column width="90"><template #default="{ row }"><el-button v-if="row.issues.length" size="small" link type="primary" @click="toRootCause(row.station_id)">根因分析</el-button></template></el-table-column>
           </el-table>
         </template>
+        <EmptyState v-else :title="busy.health ? '正在计算…' : '还没有结果'" :hint="busy.health ? '' : '调整条件后点“评估”。'" />
       </el-tab-pane>
 
       <!-- ============ 根因分析 ============ -->
@@ -87,6 +89,7 @@
           </div>
           <div class="muted gap">{{ res.root.method }}</div>
         </template>
+        <EmptyState v-else :title="busy.root ? '正在计算…' : '还没有结果'" :hint="busy.root ? '' : '调整条件后点“分析”。'" />
       </el-tab-pane>
 
       <!-- ============ 室温达标 ============ -->
@@ -116,6 +119,7 @@
             <el-table-column label="受影响户(估)" width="110"><template #default="{ row }">{{ row.households_affected_est }} / {{ row.households }}</template></el-table-column>
           </el-table>
         </template>
+        <EmptyState v-else :title="busy.compliance ? '正在计算…' : '还没有结果'" :hint="busy.compliance ? '' : '调整条件后点“分析”。'" />
       </el-tab-pane>
 
       <!-- ============ 对比分析 ============ -->
@@ -151,6 +155,7 @@
           </el-table>
           <div class="muted gap">{{ res.compare.method }}</div>
         </template>
+        <EmptyState v-else :title="busy.compare ? '正在计算…' : '还没有结果'" :hint="busy.compare ? '' : '调整条件后点“对比”。'" />
       </el-tab-pane>
 
       <!-- ============ 投诉预测 ============ -->
@@ -180,6 +185,7 @@
             <el-table-column prop="history_cold_workorders" label="历史偏冷工单" width="110" />
           </el-table>
         </template>
+        <EmptyState v-else :title="busy.complaints ? '正在计算…' : '还没有结果'" :hint="busy.complaints ? '' : '调整条件后点“预测”。'" />
       </el-tab-pane>
 
       <!-- ============ 情景推演 ============ -->
@@ -207,6 +213,8 @@
             </el-table-column>
           </el-table>
         </template>
+        <EmptyState v-else title="设定情景后点“推演”"
+                    hint="默认按室外温度下降 3℃ 推演；也可以再指定一个站的二次供温设定，查看各站室温和热源负荷的变化。" />
       </el-tab-pane>
 
       <!-- ============ 管网仿真 ============ -->
@@ -237,6 +245,8 @@
             <el-table-column label="稳态室温" width="130"><template #default="{ row }">{{ row.tin_steady.base }} → <b :class="row.tin_steady.scenario < 18 ? 'bad' : ''">{{ row.tin_steady.scenario }}</b></template></el-table-column>
           </el-table>
         </template>
+        <EmptyState v-else title="调整条件后点“仿真”"
+                    hint="可改循环泵转速、一次供温，或给个别站指定阀位，查看全网流量分配和室温的变化。" />
       </el-tab-pane>
 
       <!-- ============ 调度优化 ============ -->
@@ -252,10 +262,11 @@
             <el-alert type="warning" :closable="false" show-icon class="mb"
                       :title="`机组热电特性为模拟数据（${res.optimize.data_basis === 'simulated' ? '假设值' : res.optimize.data_basis}），结果只说明方法与方向`"
                       :description="res.optimize.assumptions.join('；')" />
-            <div class="kpis">
-              <div><span class="muted">以热定电 净收益</span><b>{{ fmtYuan(-res.optimize.cost.baseline.net_cost_yuan) }}</b> 元</div>
-              <div><span class="muted">协同优化 净收益</span><b>{{ fmtYuan(-res.optimize.cost.optimized.net_cost_yuan) }}</b> 元</div>
-              <div><span class="muted">增加</span><b class="ok">{{ fmtYuan(res.optimize.cost.saving_yuan) }}</b> 元（基准燃料成本的 {{ res.optimize.cost.saving_pct_of_fuel }}%）</div>
+            <div class="kpi-row">
+              <KpiCard label="以热定电 净收益" :value="fmtYuan(-res.optimize.cost.baseline.net_cost_yuan)" unit="元" />
+              <KpiCard label="协同优化 净收益" :value="fmtYuan(-res.optimize.cost.optimized.net_cost_yuan)" unit="元" />
+              <KpiCard label="增加净收益" :value="fmtYuan(res.optimize.cost.saving_yuan)" unit="元" tone="ok"
+                       :sub="`基准燃料成本的 ${res.optimize.cost.saving_pct_of_fuel}%`" />
             </div>
             <Findings :items="res.optimize.findings" :method="res.optimize.method" />
             <EChart :option="chpOpt" height="340px" :not-merge="true" />
@@ -277,11 +288,11 @@
             <el-alert v-if="res.optimize.assumptions" type="warning" :closable="false" show-icon class="mb"
                       :title="`设备特性为${res.optimize.data_basis === 'simulated' ? '模拟的假设值' : res.optimize.data_basis}，结果只说明方法与方向`"
                       :description="res.optimize.assumptions.join('；')" />
-            <div class="kpis">
-              <div><span class="muted">现行规则</span><b>{{ fmtYuan(res.optimize.cost.baseline_yuan) }}</b> 元</div>
-              <div><span class="muted">优化后</span><b>{{ fmtYuan(res.optimize.cost.optimized_yuan) }}</b> 元</div>
-              <div><span class="muted">节省</span><b class="ok">{{ fmtYuan(res.optimize.cost.saving_yuan) }}</b> 元（{{ res.optimize.cost.saving_pct ?? '-' }}%）</div>
-              <div v-if="res.optimize.starts"><span class="muted">启动次数</span><b>{{ res.optimize.starts.baseline }} → {{ res.optimize.starts.optimized }}</b> 次</div>
+            <div class="kpi-row">
+              <KpiCard label="现行规则" :value="fmtYuan(res.optimize.cost.baseline_yuan)" unit="元" />
+              <KpiCard label="优化后" :value="fmtYuan(res.optimize.cost.optimized_yuan)" unit="元" />
+              <KpiCard label="节省" :value="fmtYuan(res.optimize.cost.saving_yuan)" unit="元" tone="ok" :sub="`节省率 ${res.optimize.cost.saving_pct ?? '-'}%`" />
+              <KpiCard v-if="res.optimize.starts" label="启动次数" :value="`${res.optimize.starts.baseline} → ${res.optimize.starts.optimized}`" unit="次" sub="现行规则 → 优化后" />
             </div>
             <Findings v-if="res.optimize.findings" :items="res.optimize.findings" :method="res.optimize.method" />
             <EChart :option="opOpt" height="320px" :not-merge="true" />
@@ -303,6 +314,7 @@
             <div class="muted">优化结果是建议计划，执行仍需按“调控与审计”流程下发并审批。</div>
           </template>
         </template>
+        <EmptyState v-else :title="busy.optimize ? '正在计算…' : '还没有结果'" :hint="busy.optimize ? '' : '调整条件后点“优化”。'" />
       </el-tab-pane>
 
       <!-- ============ 指标查询 ============ -->
@@ -323,12 +335,16 @@
           <EChart :option="qyOpt" height="340px" :not-merge="true" />
           <div class="muted">data_ref：<code>{{ queryRef }}</code>（智能体 data_query_metrics 返回同样的引用，可直接交给 viz_render）</div>
         </template>
+        <EmptyState v-else title="选择对象和指标后点“查询”"
+                    hint="结果会画成趋势图，之后可以点“生成可视化”固定到工作台。" />
       </el-tab-pane>
     </el-tabs>
   </div>
 </template>
 
 <script setup lang="ts">
+import KpiCard from '@/components/KpiCard.vue'
+import EmptyState from '@/components/EmptyState.vue'
 import { computed, defineComponent, h, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElOption, ElSelect } from 'element-plus'
@@ -621,8 +637,4 @@ onMounted(async () => {
 .valves { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin-bottom: 10px; }
 .valve { display: flex; gap: 6px; align-items: center; font-size: 13px; }
 .valve :deep(.el-input-number) { width: 100px; }
-.kpis { display: flex; gap: 32px; margin-bottom: 8px; }
-/* 标签单独一行，数值与单位同一行 */
-.kpis > div > span:first-child { display: block; }
-.kpis b { font-size: 22px; }
 </style>

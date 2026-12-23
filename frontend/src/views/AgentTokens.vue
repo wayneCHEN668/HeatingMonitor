@@ -39,7 +39,7 @@
 
       <div class="panel">
         <div class="panel-title">已签发的令牌 <span class="sub">只保存登记信息，不保存令牌明文</span></div>
-        <el-table :data="rows" size="small" empty-text="尚未签发">
+        <el-table :data="rows" size="small" empty-text="尚未签发令牌。在“签发新令牌”里填写后签发">
           <el-table-column prop="agent" label="智能体" min-width="110" />
           <el-table-column v-if="auth.me?.role === 'admin'" prop="owner_name" label="委托人" width="90" />
           <el-table-column prop="profile_name" label="档案" width="96" />

@@ -106,7 +106,7 @@
             <el-button size="small" @click="load">刷新</el-button>
           </div>
         </div>
-        <el-table :data="rows" size="small" empty-text="暂无报告" @row-click="(r: any) => router.push(r.link)" class="clickable">
+        <el-table :data="rows" size="small" :empty-text="auth.has('report:write') ? '暂无报告。在上方选择类型后点“生成”' : '暂无报告'" @row-click="(r: any) => router.push(r.link)" class="clickable">
           <el-table-column prop="title" label="标题" min-width="260" show-overflow-tooltip />
           <el-table-column prop="type_name" label="类型" width="100" />
           <el-table-column label="关键结论" min-width="300" show-overflow-tooltip>

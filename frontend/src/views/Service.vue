@@ -96,7 +96,7 @@
                 </el-descriptions>
                 <ul class="reasons"><li v-for="x in cust.facts" :key="x">{{ x }}</li></ul>
                 <div class="sub-title">工单（{{ cust.workorders.length }}）</div>
-                <el-table :data="cust.workorders" size="small" empty-text="无">
+                <el-table :data="cust.workorders" size="small" empty-text="该用户没有工单">
                   <el-table-column prop="workorder_id" label="工单" width="120" />
                   <el-table-column prop="type" label="类型" width="80" />
                   <el-table-column prop="status" label="状态" width="80" />
@@ -104,14 +104,14 @@
                   <el-table-column label="创建"><template #default="{ row }">{{ tm(row.created_at) }}</template></el-table-column>
                 </el-table>
                 <div class="sub-title">诉求历史（{{ cust.requests.length }}）</div>
-                <el-table :data="cust.requests" size="small" empty-text="无">
+                <el-table :data="cust.requests" size="small" empty-text="该用户没有诉求记录">
                   <el-table-column prop="request_id" label="诉求" width="120" />
                   <el-table-column prop="category" label="类别" width="80" />
                   <el-table-column prop="text" label="内容" show-overflow-tooltip />
                   <el-table-column prop="status" label="状态" width="80" />
                 </el-table>
               </template>
-              <el-empty v-else description="输入用户号、手机号或地址查询" :image-size="60" />
+              <EmptyState v-else title="还没有查询用户" hint="输入用户号、手机号或地址后查询。" />
             </div>
           </el-col>
         </el-row>
@@ -127,7 +127,7 @@
         </div>
         <div class="panel">
           <div class="panel-title"><span>诉求</span><el-button size="small" @click="loadList">刷新</el-button></div>
-          <el-table :data="list?.requests ?? []" size="small" empty-text="暂无诉求">
+          <el-table :data="list?.requests ?? []" size="small" empty-text="暂无诉求。在“诉求工作台”登记后出现在这里">
             <el-table-column prop="request_id" label="诉求" width="120" />
             <el-table-column label="类别" width="140"><template #default="{ row }">
               {{ row.classification.category }}
@@ -172,7 +172,7 @@
         </div>
         <div class="panel">
           <div class="panel-title"><span>通知记录</span><el-button size="small" @click="loadNotices">刷新</el-button></div>
-          <el-table :data="notices" size="small" empty-text="暂无通知">
+          <el-table :data="notices" size="small" empty-text="暂无通知记录">
             <el-table-column prop="notice_id" label="编号" width="110" />
             <el-table-column prop="kind" label="类型" width="80" />
             <el-table-column prop="scope_name" label="范围" width="140" />
@@ -197,6 +197,7 @@
 </template>
 
 <script setup lang="ts">
+import EmptyState from '@/components/EmptyState.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import KpiCard from '@/components/KpiCard.vue'

@@ -38,7 +38,7 @@
         </div>
         <div class="panel alarms">
           <div class="panel-title">实时报警 <router-link to="/alarms" class="sub">全部 →</router-link></div>
-          <el-empty v-if="!snap.alarms.length" description="无报警" :image-size="60" />
+          <EmptyState v-if="!snap.alarms.length" compact title="当前无报警" hint="新报警会实时出现在这里。" />
           <div v-for="a in snap.alarms.slice(0, 8)" :key="a.id" class="alarm" @click="go(a.object_id)">
             <el-tag size="small" :type="LEVEL_TYPE[a.level]" effect="dark">{{ LEVEL_TEXT[a.level] }}</el-tag>
             <span class="obj">{{ a.object_name }}</span>
@@ -62,6 +62,7 @@
 </template>
 
 <script setup lang="ts">
+import EmptyState from '@/components/EmptyState.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import type { EChartsOption } from 'echarts'

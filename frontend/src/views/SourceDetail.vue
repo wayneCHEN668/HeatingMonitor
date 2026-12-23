@@ -50,13 +50,14 @@
     </div>
   </div>
   <div v-else-if="rt.meta" class="page">
-    <el-empty description="该热源不存在，或不在你的数据范围内">
+    <EmptyState title="该热源不存在，或不在你的数据范围内">
       <el-button @click="$router.back()">返回</el-button>
-    </el-empty>
+    </EmptyState>
   </div>
 </template>
 
 <script setup lang="ts">
+import EmptyState from '@/components/EmptyState.vue'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'

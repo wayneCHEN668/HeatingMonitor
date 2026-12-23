@@ -10,7 +10,7 @@
           </template>
           <span v-else class="muted small">以下为待值班调度长审批的请求（只读）。你提交的请求批准后，可在“草案”页下发。</span>
         </div>
-        <el-empty v-if="!pending.length" description="暂无待审批的调控请求" />
+        <EmptyState v-if="!pending.length" title="暂无待审批的调控请求" hint="调度员或智能体提交的请求会出现在这里。" />
         <div v-for="d in pending" :key="d.draft_id" class="panel req" data-guide="pending-list">
           <div class="req-head">
             <el-tag size="small" :type="d.source === 'ai' ? 'success' : 'info'" effect="dark">{{ d.source === 'ai' ? 'AI' : '人工' }}</el-tag>
@@ -136,6 +136,7 @@
 </template>
 
 <script setup lang="ts">
+import EmptyState from '@/components/EmptyState.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import BreakerPanel from '@/components/BreakerPanel.vue'

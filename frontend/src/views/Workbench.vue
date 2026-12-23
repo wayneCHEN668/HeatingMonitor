@@ -17,10 +17,10 @@
         <div v-else v-loading="true" style="height: 120px" />
       </div>
     </div>
-    <el-empty v-else description="还没有固定的视图。打开一个可视化后点“固定到工作台”" :image-size="70" />
+    <EmptyState v-else class="panel" title="还没有固定的视图" hint="从下方“最近生成”打开一个可视化，点“固定到工作台”。" />
     <div class="panel">
       <div class="panel-title"><span>最近生成</span><el-button size="small" @click="load">刷新</el-button></div>
-      <el-table :data="recent" size="small" empty-text="暂无">
+      <el-table :data="recent" size="small" empty-text="还没有生成过可视化。可在“诊断与仿真 → 指标查询”里生成">
         <el-table-column label="标题" min-width="200"><template #default="{ row }"><router-link :to="row.link">{{ row.title }}</router-link></template></el-table-column>
         <el-table-column prop="description" label="内容" min-width="280" show-overflow-tooltip />
         <el-table-column label="生成" width="230" show-overflow-tooltip>
@@ -38,6 +38,7 @@
 </template>
 
 <script setup lang="ts">
+import EmptyState from '@/components/EmptyState.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import VizView from '@/components/VizView.vue'

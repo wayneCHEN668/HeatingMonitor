@@ -107,3 +107,16 @@ a { color: var(--accent); text-decoration: none; }
 @media (max-width: 900px) {
   .page { padding: 8px; }
 }
+
+/* 空状态图标：EmptyState 组件与表格空态共用 */
+:root { --empty-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.5' stroke-linejoin='round'%3E%3Cpath d='M3 13l3-8h12l3 8v6H3zM3 13h5l1.5 3h5L16 13h5'/%3E%3C/svg%3E"); }
+.empty-icon, .el-table__empty-text::before {
+  display: block; width: 28px; height: 28px; margin: 0 auto 6px; background: var(--muted); opacity: .7;
+  -webkit-mask: var(--empty-icon) center / contain no-repeat; mask: var(--empty-icon) center / contain no-repeat;
+}
+.el-table__empty-text::before { content: ''; }
+.el-table .el-table__empty-text { width: auto; max-width: 92%; padding: 14px 8px; line-height: 1.7; font-size: 12px; color: var(--muted); }
+
+/* 面板内的指标卡一行：卡片等宽、最宽 260px */
+.kpi-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 260px); gap: 12px; margin-bottom: 12px; }
+@media (max-width: 1250px) { .kpi-row { grid-auto-flow: row; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); } }

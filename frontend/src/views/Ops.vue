@@ -76,7 +76,7 @@
               </el-timeline-item>
             </el-timeline>
           </template>
-          <el-empty v-else description="选择范围后生成" :image-size="60" />
+          <EmptyState v-else title="还没有生成巡检计划" hint="选好片区、日期和侧重点后点“生成”。" />
         </div>
       </el-tab-pane>
 
@@ -98,7 +98,7 @@
             <el-row :gutter="12" class="mt">
               <el-col :md="12">
                 <div class="sub-title">本班报警（{{ handover.alarms.length }}）</div>
-                <el-table :data="handover.alarms" size="small" max-height="260" empty-text="无">
+                <el-table :data="handover.alarms" size="small" max-height="260" empty-text="本班没有报警">
                   <el-table-column prop="object_name" label="对象" width="110" />
                   <el-table-column prop="level" label="级别" width="56" />
                   <el-table-column prop="message" label="内容" show-overflow-tooltip />
@@ -107,7 +107,7 @@
               </el-col>
               <el-col :md="12">
                 <div class="sub-title">本班调控（{{ handover.commands.length }}）</div>
-                <el-table :data="handover.commands" size="small" max-height="260" empty-text="无">
+                <el-table :data="handover.commands" size="small" max-height="260" empty-text="本班没有调控指令">
                   <el-table-column prop="station_name" label="站" width="110" />
                   <el-table-column prop="description" label="指令" show-overflow-tooltip />
                   <el-table-column prop="executed_by" label="下发人" width="120" show-overflow-tooltip />
@@ -118,7 +118,7 @@
             <el-row :gutter="12" class="mt">
               <el-col :md="12">
                 <div class="sub-title">超时工单（{{ handover.overdue.length }}）</div>
-                <el-table :data="handover.overdue" size="small" empty-text="无">
+                <el-table :data="handover.overdue" size="small" empty-text="没有超时工单">
                   <el-table-column prop="workorder_id" label="工单" width="120" />
                   <el-table-column prop="station_name" label="站" width="110" />
                   <el-table-column prop="type" label="类型" width="80" />
@@ -142,7 +142,7 @@
       <el-tab-pane :label="`客服移交${openHandoffs ? `（${openHandoffs}）` : ''}`" name="handoff">
         <div class="panel">
           <div class="panel-title"><span>客服移交给调度的整楼/片区问题</span><el-button size="small" @click="loadHandoffs">刷新</el-button></div>
-          <el-table :data="handoffs" size="small" empty-text="暂无移交">
+          <el-table :data="handoffs" size="small" empty-text="暂无移交。客服登记的整楼或片区问题会出现在这里">
             <el-table-column prop="handoff_id" label="编号" width="96" />
             <el-table-column label="对象" width="160"><template #default="{ row }">{{ row.building_name ?? row.station_name }}</template></el-table-column>
             <el-table-column prop="summary" label="说明" min-width="240" />
@@ -227,6 +227,7 @@
 </template>
 
 <script setup lang="ts">
+import EmptyState from '@/components/EmptyState.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import KpiCard from '@/components/KpiCard.vue'

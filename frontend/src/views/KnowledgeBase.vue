@@ -41,7 +41,7 @@
         <div v-if="sr" class="results">
           <div class="muted small">检索“{{ sr.query }}”，返回 {{ sr.results.length }} 个片段
             <span v-if="sr.expanded_terms.length"> · 同义词扩展：{{ sr.expanded_terms.join('、') }}</span></div>
-          <el-empty v-if="!sr.results.length" description="没有找到相关内容，换个说法试试" />
+          <EmptyState v-if="!sr.results.length" title="没有找到相关内容" hint="换个说法，或取消勾选部分文档类型后再检索。" />
           <div v-for="r in sr.results" :key="r.chunk_id" class="panel hit" @click="openDoc(r)">
             <div class="hit-head">
               <el-tag size="small">{{ r.type }}</el-tag>
@@ -76,7 +76,7 @@
             </div>
             <div class="muted small mt">评分 = 症状文本相似度 × 0.65 + 结构化匹配（报警代码、异常特征、对象类型）× 0.35；只给其中一类信号时按该类计分。</div>
             <div v-if="sim" class="mt">
-              <el-empty v-if="!sim.length" description="没有相似案例" :image-size="50" />
+              <EmptyState v-if="!sim.length" compact title="没有相似案例" hint="补充现象描述，或放宽报警代码和对象类型后再查找。" />
               <CaseCard v-for="c in sim" :key="c.case_id" :c="c" />
             </div>
           </div>
@@ -98,7 +98,8 @@
       <el-tab-pane v-if="auth.hasAny('kb:review', 'kb:write')" name="review">
         <template #label>{{ auth.has('kb:review') ? '待审核' : '我的提交' }}
           <el-badge v-if="pending.length" :value="pending.length" class="tab-badge" /></template>
-        <el-empty v-if="!pending.length" :description="auth.has('kb:review') ? '暂无待审核案例' : '你还没有提交案例'" />
+        <EmptyState v-if="!pending.length" :title="auth.has('kb:review') ? '暂无待审核案例' : '你还没有提交案例'"
+                    :hint="auth.has('kb:review') ? '班组提交的处置案例会出现在这里。' : '在“报警中心”或“调控与审计”的记录上点“沉淀为案例”提交。'" />
         <div class="review-list">
           <CaseCard v-for="c in pending" :key="c.case_id" :c="c">
             <div v-if="c.event" class="muted small">关联事件：{{ c.event.event_id ?? c.event.object_id }} {{ c.event.description ?? '' }}</div>
@@ -154,6 +155,7 @@
 </template>
 
 <script setup lang="ts">
+import EmptyState from '@/components/EmptyState.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, getData, postData } from '@/api/http'

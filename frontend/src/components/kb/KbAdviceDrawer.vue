@@ -3,7 +3,7 @@
     <div v-loading="loading">
       <div v-if="summary" class="summary">{{ summary }}</div>
       <div class="sec-title">相似历史案例 <span class="muted">（仅已审核通过的案例）</span></div>
-      <el-empty v-if="!loading && !cases.length" description="没有找到相似案例" :image-size="50" />
+      <EmptyState v-if="!loading && !cases.length" compact title="没有找到相似案例" hint="可到知识库换个现象描述检索；处置完成后把本次处置沉淀为案例。" />
       <CaseCard v-for="c in cases" :key="c.case_id" :c="c" />
       <template v-if="docs.length">
         <div class="sec-title">相关规程与手册</div>
@@ -21,6 +21,7 @@
 </template>
 
 <script setup lang="ts">
+import EmptyState from '@/components/EmptyState.vue'
 import { computed, ref, watch } from 'vue'
 import { api } from '@/api/http'
 import type { KbCase, KbResult } from '@/api/types'

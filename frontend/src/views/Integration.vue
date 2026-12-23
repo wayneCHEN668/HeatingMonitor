@@ -14,28 +14,28 @@
     <el-tabs v-model="tab" class="panel">
       <el-tab-pane label="采集网关" name="gw">
         <el-table :data="gateways" size="small" data-guide="gw-table" v-loading="!gwLoaded">
-          <el-table-column label="网关" min-width="220">
+          <el-table-column label="网关" min-width="200">
             <template #default="{ row }"><b>{{ row.gateway_id }}</b><div class="muted">{{ row.name }}</div></template>
           </el-table-column>
-          <el-table-column label="状态" width="90">
+          <el-table-column label="状态" width="80">
             <template #default="{ row }"><el-tag size="small" :type="row.online ? 'success' : 'danger'">{{ row.online ? '在线' : '离线' }}</el-tag></template>
           </el-table-column>
-          <el-table-column label="最后心跳" width="170"><template #default="{ row }">{{ fmtTime(row.last_heartbeat) }}</template></el-table-column>
-          <el-table-column label="点位 / 新鲜 / 完整率" width="170">
+          <el-table-column label="最后心跳" width="150"><template #default="{ row }">{{ fmtTime(row.last_heartbeat) }}</template></el-table-column>
+          <el-table-column label="点位 / 新鲜 / 完整率" width="150">
             <template #default="{ row }">{{ row.points }} / {{ row.fresh_points }} / {{ row.completeness ?? '-' }}%</template>
           </el-table-column>
-          <el-table-column label="下发方式" min-width="200">
+          <el-table-column label="下发方式" min-width="170">
             <template #default="{ row }">
               <span v-if="row.push_url">推送 <code>{{ row.push_url }}</code></span><span v-else class="muted">拉取（网关轮询待执行指令）</span>
             </template>
           </el-table-column>
           <el-table-column label="待执行" width="70" prop="commands_pending" />
-          <el-table-column label="令牌" width="170">
+          <el-table-column label="令牌" width="150">
             <template #default="{ row }">
               <span v-if="row.token">到期 {{ fmtTime(row.token.expires_at) }}</span><span v-else class="muted">未签发</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="170">
+          <el-table-column label="操作" width="150" fixed="right">
             <template #default="{ row, $index }">
               <span :data-guide="$index === 0 ? 'gw-token' : undefined">
                 <el-button size="small" link type="primary" :disabled="!canManage" @click="issueToken(row)">签发令牌</el-button>

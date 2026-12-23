@@ -117,18 +117,18 @@ const trendOpt = computed<EChartsOption>(() => {
 const tinOpt = computed<EChartsOption>(() => {
   const st = Object.values(snap.value!.stations).sort((a, b) => a.tin - b.tin)
   return {
-    grid: { left: 80, right: 30, top: 10, bottom: 24 },
+    grid: { left: 80, right: 30, top: 24, bottom: 24 },
     tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
     xAxis: { type: 'value', min: 15, max: 25, name: '℃' },
-    yAxis: { type: 'category', data: st.map((s) => s.name) },
+    yAxis: { type: 'category', data: st.map((s) => s.name), axisLabel: { interval: 0, fontSize: 11 } },
     series: [{
       type: 'bar', barWidth: 10,
       data: st.map((s) => ({
         value: +s.tin.toFixed(2), id: s.id,
         itemStyle: { color: s.tin < 18 ? '#ef4444' : s.tin < 18.5 ? '#f5a524' : s.tin > 22 ? '#f59e0b' : '#22c55e' },
       })),
-      markLine: { symbol: 'none', data: [{ xAxis: 20 }], lineStyle: { color: '#94a3b8', type: 'dashed' }, label: { formatter: '目标' } },
-      markArea: { silent: true, itemStyle: { color: 'rgba(34,197,94,.06)' }, data: [[{ xAxis: 18 }, { xAxis: 22 }]] },
+      markLine: { symbol: 'none', data: [{ xAxis: 20 }], lineStyle: { color: '#94a3b8', type: 'dashed' }, label: { formatter: '目标', color: '#b8c6dc', textBorderWidth: 0 } },
+      markArea: { silent: true, label: { show: false }, itemStyle: { color: 'rgba(34,197,94,.06)' }, data: [[{ xAxis: 18 }, { xAxis: 22 }]] },
     }],
   }
 })

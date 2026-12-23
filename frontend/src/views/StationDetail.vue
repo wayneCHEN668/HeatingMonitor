@@ -218,7 +218,8 @@ const trendOpt = computed<EChartsOption>(() => {
   const h = hist.value
   if (!h) return {}
   return {
-    legend: { data: ['一次供温', '一次回温', '二次供温', '二次设定', '二次回温', '阀门开度', '室温', '室外温度'], selected: { 一次供温: false, 室外温度: false } },
+    legend: { type: 'plain', data: ['一次供温', '一次回温', '二次供温', '二次设定', '二次回温', '阀门开度', '室温', '室外温度'], selected: { 一次供温: false, 室外温度: false } },
+    grid: { top: 72 },
     tooltip: { trigger: 'axis' },
     xAxis: { type: 'category', data: h.ts, axisLabel: { interval: 7 } },
     yAxis: [{ type: 'value', name: '℃', scale: true }, { type: 'value', name: '%', min: 0, max: 100, splitLine: { show: false } }],

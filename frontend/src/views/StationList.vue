@@ -43,7 +43,7 @@
         </div>
         <div class="valve">
           <span class="muted">阀门</span>
-          <el-progress :percentage="+s.valve.toFixed(1)" :stroke-width="8" :color="s.valve > 95 ? '#ef4444' : '#f5a524'" />
+          <el-progress :percentage="+s.valve.toFixed(1)" :stroke-width="8" :color="s.valve > 95 ? '#ef4444' : '#3b8cff'" />
         </div>
         <div class="foot">
           <span>热功率 <b class="num">{{ fmt(s.heat_mw, 2) }}</b> MW</span>
@@ -138,7 +138,9 @@ const cols: { k: keyof StationRT; l: string; d?: number; w?: number; cls?: (v: a
 .card:hover { border-color: #3b8cff; transform: translateY(-1px); }
 .card.lv1 { border-color: #7f1d1d; box-shadow: inset 0 0 0 1px #7f1d1d; }
 .card.lv2 { border-color: #78501a; }
-.card.offline { opacity: .6; }
+/* 离线时只淡化过期读数；站名与“通讯中断”原因保持清晰 */
+.card.offline { border-style: dashed; }
+.card.offline .pipes, .card.offline .valve, .card.offline .foot { opacity: .55; }
 .c-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
 .nm { font-weight: 600; display: flex; align-items: center; }
 .pipes { display: grid; grid-template-columns: 34px 1fr auto; gap: 4px 6px; font-size: 13px; background: #0c1528; border-radius: 6px; padding: 6px 8px; }

@@ -11,16 +11,55 @@
   --ok: #22c55e;
   --warn: #f5a524;
   --danger: #ef4444;
+  font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', Roboto, sans-serif;
+}
+/* 组件库主题。必须写在 html.dark 上：element-plus 的深色变量表用的就是这个选择器，写在 :root 会被它覆盖 */
+html.dark {
   --el-bg-color: #0f1a2e;
   --el-bg-color-overlay: #14223b;
   --el-fill-color-blank: #0f1a2e;
   --el-border-color: #2a3a58;
+  --el-border-color-light: #263552;
   --el-border-color-lighter: #22314d;
-  --el-color-primary: #3b8cff;
   --el-text-color-primary: #dbe5f4;
   --el-text-color-regular: #b8c6dc;
-  font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', Roboto, sans-serif;
+  /* --el-color-primary 同时用作深色底上的文字色（链接、页签），对面板底色 5.3:1 */
+  --el-color-primary: #3b8cff;
+  --el-color-primary-light-3: #2e6ac0;
+  --el-color-primary-light-5: #255396;
+  --el-color-primary-light-7: #1c3c6d;
+  --el-color-primary-light-8: #183158;
+  --el-color-primary-light-9: #132543;
+  --el-color-primary-dark-2: #62a3ff;
 }
+/* 实心填充另取颜色，保证其上文字对比度 ≥ 4.5:1（蓝、红配白字，绿、橙、灰配深色字） */
+html.dark .el-button--primary:not(.is-plain):not(.is-link):not(.is-text) {
+  --el-button-bg-color: #1f6feb; --el-button-border-color: #1f6feb;
+  --el-button-hover-bg-color: #1a60d0; --el-button-hover-border-color: #3b8cff;
+  --el-button-active-bg-color: #1a60d0; --el-button-active-border-color: #3b8cff;
+  --el-button-disabled-bg-color: #1c3c6d; --el-button-disabled-border-color: #1c3c6d;
+}
+html.dark .el-button--danger:not(.is-plain):not(.is-link):not(.is-text) {
+  --el-button-bg-color: #c93535; --el-button-border-color: #c93535;
+  --el-button-hover-bg-color: #b02a2a; --el-button-hover-border-color: #ef4444;
+  --el-button-active-bg-color: #b02a2a; --el-button-active-border-color: #ef4444;
+}
+html.dark .el-button--success:not(.is-plain):not(.is-link):not(.is-text),
+html.dark .el-button--warning:not(.is-plain):not(.is-link):not(.is-text) {
+  --el-button-text-color: var(--bg); --el-button-hover-text-color: var(--bg);
+}
+html.dark .el-button--success:not(.is-plain):not(.is-link):not(.is-text) { --el-button-hover-bg-color: #85ce61; --el-button-hover-border-color: #85ce61; --el-button-active-bg-color: #85ce61; }
+html.dark .el-button--warning:not(.is-plain):not(.is-link):not(.is-text) { --el-button-hover-bg-color: #ebb563; --el-button-hover-border-color: #ebb563; --el-button-active-bg-color: #ebb563; }
+html.dark .el-radio-button, html.dark .el-checkbox-button {
+  --el-radio-button-checked-bg-color: #1f6feb; --el-radio-button-checked-border-color: #1f6feb;
+  --el-checkbox-button-checked-bg-color: #1f6feb; --el-checkbox-button-checked-border-color: #1f6feb;
+}
+html.dark .el-pagination.is-background .el-pager li.is-active { background-color: #1f6feb; }
+html.dark .el-tag--dark.el-tag--primary { --el-tag-bg-color: #1f6feb; --el-tag-border-color: #1f6feb; }
+html.dark .el-tag--dark.el-tag--danger { --el-tag-bg-color: #c93535; --el-tag-border-color: #c93535; }
+html.dark .el-tag--dark.el-tag--success, html.dark .el-tag--dark.el-tag--warning, html.dark .el-tag--dark.el-tag--info { --el-tag-text-color: var(--bg); }
+html.dark .el-badge__content--danger { background-color: #c93535; }
+html.dark .el-badge__content--warning { color: var(--bg); }
 * { box-sizing: border-box; }
 html, body, #app { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
 body { font-size: 14px; }

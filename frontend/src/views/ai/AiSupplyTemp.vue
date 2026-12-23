@@ -226,7 +226,8 @@ const policyRows = computed(() => POLICIES.map(([k, name]) => ({ name, ...bt.val
 .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
 .bt-title { margin: 0 8px 0 0; }
 .kpis { display: flex; gap: 28px; flex-wrap: wrap; margin-bottom: 8px; }
-.kpis > div { display: flex; flex-direction: column; }
+/* 标签单独一行，数值与单位同一行 */
+.kpis > div > span:first-child { display: block; }
 .kpis b { font-size: 20px; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }

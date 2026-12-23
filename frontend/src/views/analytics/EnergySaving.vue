@@ -139,7 +139,7 @@ const trendOpt = computed<EChartsOption>(() => {
 const rankOpt = computed<EChartsOption>(() => {
   const s = [...(r.value?.stations ?? [])].reverse()
   return {
-    grid: { left: 84, right: 40, top: 10, bottom: 24 },
+    grid: { left: 84, right: 40, top: 24, bottom: 24 },
     tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
     xAxis: { type: 'value', scale: true },
     yAxis: { type: 'category', data: s.map((x: any) => x.name) },
@@ -147,13 +147,15 @@ const rankOpt = computed<EChartsOption>(() => {
       type: 'bar', barWidth: 12, name: '修正单耗',
       data: s.map((x: any) => ({ value: x.norm_heat, itemStyle: { color: x.vs_median > 8 ? '#ef4444' : x.vs_median > 3 ? '#f5a524' : '#22c55e' } })),
       label: { show: true, position: 'right', color: '#8797b3', formatter: (p: any) => p.value },
-      markLine: { symbol: 'none', data: [{ xAxis: r.value?.median_norm_heat }], label: { formatter: '中位数' }, lineStyle: { color: '#94a3b8', type: 'dashed' } },
+      markLine: { symbol: 'none', data: [{ xAxis: r.value?.median_norm_heat }], label: { formatter: '中位数', color: '#b8c6dc', textBorderWidth: 0 }, lineStyle: { color: '#94a3b8', type: 'dashed' } },
     }],
   }
 })
 const scatterOpt = computed<EChartsOption>(() => {
   const s = r.value?.stations ?? []
   const med = r.value?.median_norm_heat
+  // 只给异常站标名字（室温过高/过低、单耗明显高于中位数），其余悬停查看，避免中间一团标签互相压住
+  const odd = (d: any) => d[0] > 21.5 || d[0] < 18.5 || (med && d[1] > med * 1.08)
   return {
     grid: { left: 50, right: 30, top: 20, bottom: 40 },
     tooltip: { trigger: 'item', formatter: (p: any) => `${p.data[3]}<br/>室温 ${p.data[0]}℃<br/>修正单耗 ${p.data[1]}<br/>面积 ${p.data[2]} 万m²` },
@@ -164,7 +166,8 @@ const scatterOpt = computed<EChartsOption>(() => {
       data: s.map((x: any) => [x.tin_avg, x.norm_heat, x.area_wm2, x.name]),
       symbolSize: (d: any) => 8 + d[2] * 1.2,
       itemStyle: { color: (p: any) => (p.data[0] > 21.5 ? '#f5a524' : p.data[0] < 18.5 ? '#ef4444' : '#3b8cff'), opacity: 0.85 },
-      label: { show: true, position: 'top', formatter: (p: any) => p.data[3], color: '#b8c6dc', fontSize: 10 },
+      label: { show: true, position: 'top', formatter: (p: any) => (odd(p.data) ? p.data[3] : ''), color: '#b8c6dc', fontSize: 11 },
+      labelLayout: { hideOverlap: true },
       markLine: { symbol: 'none', silent: true, lineStyle: { color: '#475569', type: 'dashed' },
                   data: [{ xAxis: 20 }, ...(med ? [{ yAxis: med }] : [])], label: { show: false } },
     }],

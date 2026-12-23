@@ -23,15 +23,15 @@
     </el-aside>
     <el-container>
       <el-header class="header" height="52px">
-        <div class="title">城市集中供热热网监控系统 <span class="muted">/ {{ route.meta.title }}</span>
+        <div class="title"><span class="sys">城市集中供热热网监控系统 <span class="muted">/</span></span><span class="page-name">{{ route.meta.title }}</span>
           <el-tag v-if="rt.meta?.scope && !rt.meta.scope.global" size="small" type="warning" effect="plain" class="scope-tag">
             数据范围：{{ rt.meta.scope.name }}</el-tag>
         </div>
         <div class="stats" v-if="rt.snap">
           <span>室外 <b class="num">{{ fmt(rt.snap.tout) }}</b>℃</span>
           <span>热负荷 <b class="num supply">{{ fmt(rt.snap.network.heat_mw) }}</b> MW</span>
-          <span>平均室温 <b class="num">{{ fmt(rt.snap.network.tin_avg) }}</b>℃</span>
-          <span>站点在线 <b class="num">{{ rt.snap.network.online }}/{{ rt.snap.network.total }}</b></span>
+          <span class="minor">平均室温 <b class="num">{{ fmt(rt.snap.network.tin_avg) }}</b>℃</span>
+          <span class="minor">站点在线 <b class="num">{{ rt.snap.network.online }}/{{ rt.snap.network.total }}</b></span>
           <router-link to="/alarms" class="alarm-link">
             <el-badge :value="rt.alarmCount" :hidden="!rt.alarmCount" type="danger">
               <el-icon :size="18"><Bell /></el-icon>
@@ -161,19 +161,23 @@ async function onUser(cmd: string) {
 .logo { height: 52px; display: flex; align-items: center; gap: 10px; padding: 0 18px; font-weight: 700; font-size: 16px; cursor: pointer; white-space: nowrap; border-bottom: 1px solid var(--border); }
 .menu { border-right: 0; }
 .menu :deep(.el-menu-item.is-active) { background: linear-gradient(90deg, #1d3a6b, transparent); border-left: 3px solid var(--accent); }
-.menu-badge { margin-left: 8px; }
+.menu-badge { display: inline-flex; margin-left: 8px; vertical-align: middle; }
 .header { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); background: #0c1528; gap: 12px; }
-.title { font-size: 16px; font-weight: 600; white-space: nowrap; display: flex; align-items: center; gap: 8px; }
+.title { font-size: 16px; font-weight: 600; white-space: nowrap; display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
 .scope-tag { font-weight: 400; }
 .user { display: flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text); white-space: nowrap; outline: none; }
 .user .role { font-size: 12px; }
 .help { cursor: pointer; color: var(--muted); outline: none; }
-.stats { display: flex; align-items: center; gap: 18px; font-size: 13px; color: var(--muted); white-space: nowrap; overflow-x: auto; }
+/* 指标和时间不允许被挤压截断；窄屏时按优先级隐藏（系统名 → 角色名 → 次要指标） */
+.stats { display: flex; flex-shrink: 0; align-items: center; gap: 16px; font-size: 13px; color: var(--muted); white-space: nowrap; }
 .stats b { color: var(--text); font-size: 15px; margin: 0 2px; }
 .stats b.supply { color: var(--supply); }
 .alarm-link { color: var(--text); display: flex; padding-top: 6px; }
 .conn { display: flex; align-items: center; }
 .main { padding: 0; overflow-y: auto; }
 .loading { height: 60vh; }
-@media (max-width: 1100px) { .clock { display: none; } .title .muted { display: none; } }
+@media (max-width: 1650px) { .title .sys { display: none; } }
+@media (max-width: 1320px) { .user .role { display: none; } .stats { gap: 12px; } }
+@media (max-width: 1200px) { .stats .minor, .stats .conn { display: none; } }
+@media (max-width: 800px) { .stats { display: none; } }
 </style>

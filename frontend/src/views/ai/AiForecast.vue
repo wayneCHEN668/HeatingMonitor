@@ -101,7 +101,7 @@ const mainOpt = computed<EChartsOption>(() => {
       { name: '实测负荷', type: 'line', data: x.history.heat_mw, showSymbol: false, color: '#ff6b4a', lineStyle: { width: 2 } },
       ...(band(ts, x.forecast.p10, x.forecast.p90, n) as any),
       { name: 'P50 预测', type: 'line', data: [...nul(n), ...x.forecast.p50], showSymbol: false, color: '#3b8cff', lineStyle: { type: 'dashed', width: 2 },
-        markLine: x.capacity_mw ? { symbol: 'none', data: [{ yAxis: x.capacity_mw }], label: { formatter: '装机 {c}MW' }, lineStyle: { color: '#ef4444' } } : undefined },
+        markLine: x.capacity_mw ? { symbol: 'none', data: [{ yAxis: x.capacity_mw }], label: { formatter: '装机 {c}MW', color: '#b8c6dc', textBorderWidth: 0 }, lineStyle: { color: '#ef4444' } } : undefined },
       { name: '室外温度', type: 'line', yAxisIndex: 1, data: [...x.history.tout, ...x.forecast.tout], showSymbol: false, color: '#94a3b8', lineStyle: { width: 1 },
         markArea: { silent: true, itemStyle: { color: 'rgba(148,163,184,.06)' }, data: [[{ xAxis: x.forecast.ts[0] }, { xAxis: x.forecast.ts[x.forecast.ts.length - 1] }]] } },
     ],
@@ -124,8 +124,8 @@ const btOpt = computed<EChartsOption>(() => {
 const drvOpt = computed<EChartsOption>(() => {
   const dr = [...(d.value?.drivers ?? [])].reverse()
   return {
-    grid: { left: 140, right: 40, top: 10, bottom: 20 },
-    xAxis: { type: 'value', max: 100, name: '%' },
+    grid: { left: 140, right: 48, top: 10, bottom: 20 },
+    xAxis: { type: 'value', max: 100, splitNumber: 2, axisLabel: { formatter: '{value}%' } },
     yAxis: { type: 'category', data: dr.map((x: any) => x.name) },
     series: [{ type: 'bar', data: dr.map((x: any) => x.weight), color: '#a78bfa', barWidth: 12, label: { show: true, position: 'right', color: '#8797b3', formatter: '{c}%' } }],
   }

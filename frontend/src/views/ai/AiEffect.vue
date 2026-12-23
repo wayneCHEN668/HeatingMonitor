@@ -60,7 +60,7 @@ const opt = computed<EChartsOption>(() => {
     yAxis: [{ type: 'value', name: 'kJ/(m²·℃·d)', scale: true }, { type: 'value', name: '室温℃', scale: true, splitLine: { show: false } }],
     series: [
       { name: x.station_name, type: 'line', data: x.series.map((s: any) => s.treat), color: '#22c55e', lineStyle: { width: 3 },
-        markLine: { symbol: 'none', data: [{ xAxis: sw }], label: { formatter: '曲线调整' }, lineStyle: { color: '#f5a524' } } },
+        markLine: { symbol: 'none', data: [{ xAxis: sw }], label: { formatter: '曲线调整', color: '#b8c6dc', textBorderWidth: 0 }, lineStyle: { color: '#f5a524' } } },
       { name: '对照组均值', type: 'line', data: x.series.map((s: any) => s.control), color: '#94a3b8', lineStyle: { type: 'dashed' } },
       { name: '室温', type: 'bar', yAxisIndex: 1, data: x.series.map((s: any) => s.tin), color: 'rgba(59,140,255,.35)', barMaxWidth: 24 },
     ],

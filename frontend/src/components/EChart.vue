@@ -35,7 +35,7 @@ function merge(opt: EChartsOption): EChartsOption {
   }
   const axisStyle = (ax: any) =>
     ax && {
-      axisLine: { lineStyle: { color: '#2a3a58' } },
+      axisLine: { onZero: false, lineStyle: { color: '#2a3a58' } },
       splitLine: { lineStyle: { color: '#1b2840' } },
       nameTextStyle: { color: '#8797b3' },
       ...ax,
@@ -45,6 +45,15 @@ function merge(opt: EChartsOption): EChartsOption {
     if (Array.isArray(o[k])) o[k] = o[k].map(axisStyle)
     else if (o[k]) o[k] = axisStyle(o[k])
   }
+  // 布局避让：单系列图不需要图例（它只会压住标注）；图例在顶部且 y 轴带名称时，两者各占一行
+  const series = [opt.series ?? []].flat()
+  const hasLegend = !!(opt as any).legend || series.length > 1
+  // show 必须每次显式给出：数据到达前配置为空，合并更新时上一次的 show:false 会一直保留
+  o.legend = { ...o.legend, show: hasLegend && (opt as any).legend?.show !== false }
+  if (o.legend.show && (opt as any).legend?.bottom === undefined && [o.yAxis].flat().some((a: any) => a?.name))
+    o.grid = Array.isArray(o.grid) ? o.grid : { ...o.grid, top: Math.max(Number(o.grid?.top) || 0, 52) }
+  else if (!o.legend.show && !Array.isArray(o.grid) && [o.yAxis].flat().some((a: any) => a?.name))
+    o.grid = { ...o.grid, top: Math.max(Number(o.grid?.top) || 0, 32) }   // 纵轴名称不被上边缘裁掉
   return o
 }
 

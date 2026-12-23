@@ -622,6 +622,7 @@ onMounted(async () => {
 .valve { display: flex; gap: 6px; align-items: center; font-size: 13px; }
 .valve :deep(.el-input-number) { width: 100px; }
 .kpis { display: flex; gap: 32px; margin-bottom: 8px; }
-.kpis > div { display: flex; flex-direction: column; }
+/* 标签单独一行，数值与单位同一行 */
+.kpis > div > span:first-child { display: block; }
 .kpis b { font-size: 22px; }
 </style>

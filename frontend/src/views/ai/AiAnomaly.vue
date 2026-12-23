@@ -85,7 +85,8 @@ const seriesOpt = computed<EChartsOption>(() => {
   return {
     tooltip: { trigger: 'axis' },
     axisPointer: { link: [{ xAxisIndex: 'all' }] },
-    grid: panels.map((_, i) => ({ left: 60, right: 20, top: `${i * h + 5}%`, height: `${h - 10}%` })),
+    legend: { show: false },          // 每个分图的名称已写在纵轴上
+    grid: panels.map((_, i) => ({ left: 60, right: 20, top: `${i * h + 7}%`, height: `${h - 12}%` })),
     xAxis: panels.map((_, i) => ({ type: 'category', data: s.ts, gridIndex: i, axisLabel: { show: i === panels.length - 1, interval: 23 } })),
     yAxis: panels.map((p, i) => ({ type: 'value', gridIndex: i, scale: true, name: p.n, nameTextStyle: { align: 'left' }, splitNumber: 2 })),
     series: panels.map((p, i) => ({

@@ -104,7 +104,7 @@ const curveOpt = computed<EChartsOption>(() => {
     series: [
       { name: '当前曲线', type: 'line', data: x.current_curve, color: '#94a3b8', lineStyle: { type: 'dashed' } },
       { name: 'AI 推荐', type: 'line', data: x.recommended_curve, color: '#22c55e', lineStyle: { width: 3 }, symbolSize: 8,
-        markArea: { silent: true, itemStyle: { color: 'rgba(245,165,36,.07)' }, label: { show: true, color: '#8797b3', formatter: '外推区' },
+        markArea: { silent: true, itemStyle: { color: 'rgba(245,165,36,.07)' }, label: { show: true, position: 'insideBottom', color: '#8797b3', formatter: '外推区' },
                     data: [[{ xAxis: -28 }, { xAxis: x.tout_range[0] }], [{ xAxis: x.tout_range[1] }, { xAxis: 12 }]] } },
     ],
   }

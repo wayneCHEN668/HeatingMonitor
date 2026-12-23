@@ -106,6 +106,7 @@ function route(s: StationMeta, off: number) {
 .src-val { font-size: 11px; fill: #ffb199; }
 .st-name { font-size: 11px; fill: #dbe5f4; font-weight: 600; }
 .st-val { font-size: 10px; }
+.st-name, .st-val { paint-order: stroke; stroke: var(--panel); stroke-width: 4px; stroke-linejoin: round; }
 .legend text { font-size: 11px; fill: #8797b3; }
 .hl .ring { fill: none; stroke: #3b8cff; stroke-width: 3; stroke-dasharray: 6 4; }
 .hl.warn .ring { stroke: #f5a524; }

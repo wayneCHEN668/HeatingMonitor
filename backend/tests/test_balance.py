@@ -196,6 +196,22 @@ def test_stable_requires_every_adjustable_unit_near_target(client, chief):
     post(client, chief, f"{sid}/stop", {"restore_full": True})
 
 
+def test_changing_offset_in_steady_state_moves_the_valve(client, chief):
+    sid = "ST01"
+    post(client, chief, f"{sid}/start", {"speed": 0})
+    state = run_until(client, chief, sid, ("stable",))
+    unit = next(u for u in state["units"] if not u["is_worst"] and not u["quality"] and 40 < u["valve_pct"] < 85)
+    patch = lambda body: client.patch(f"/api/balance/{sid}/units/{unit['unit_id']}", json=body, headers=chief).json()["data"]
+    assert patch({"offset_c": 0})["status"] == "stable"                       # 值没变：保持稳态
+    assert patch({"offset_c": 2.0})["status"] == "adjusting"
+    state = post(client, chief, f"{sid}/advance")["data"]
+    after = {u["unit_id"]: u for u in state["units"]}[unit["unit_id"]]
+    assert after["valve_pct"] > unit["valve_pct"]                             # 目标回温提高 → 开大
+    run_until(client, chief, sid, ("stable",))
+    post(client, chief, f"{sid}/stop", {"restore_full": True})
+    assert client.patch(f"/api/balance/{sid}/units/{unit['unit_id']}", json={"offset_c": 0}, headers=chief).status_code == 200
+
+
 def test_advisory_mode_waits_for_confirmation(client, chief):
     sid = "ST13"
     r = client.patch(f"/api/balance/{sid}/settings", json={"mode": "advisory", "observe_h": 1}, headers=chief)

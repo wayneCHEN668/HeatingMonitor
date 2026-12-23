@@ -440,6 +440,7 @@ class BalanceService:
                     raise BalanceError("BAD_REQUEST", "手动开度须在 10–100% 之间")
             if participate is False and run and run.get("worst_unit_id") == unit_id:
                 raise BalanceError("BAD_STATE", "该单元是当前最不利点，请先改选最不利点")
+            previous = (u["participate"], u["offset_c"])
             if participate is not None:
                 u["participate"] = bool(participate)
             if offset_c is not None:
@@ -450,6 +451,11 @@ class BalanceService:
             if run:
                 run["prev_dev"].pop(unit_id, None)
                 run["ok_streak"] = 0
+                if (u["participate"], u["offset_c"]) != previous:    # 目标变了：稳态保持会让新目标永远不生效
+                    if run["status"] == "stable":
+                        run["status"] = "adjusting"
+                    elif run.get("resume_status") == "stable":
+                        run["resume_status"] = "adjusting"
                 self._save_run(run)
             self.audit("balance_unit", user, sid, {"unit_id": unit_id, "participate": participate,
                                                    "offset_c": offset_c, "valve_pct": valve_pct}, "ok")
